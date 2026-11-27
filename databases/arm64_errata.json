@@ -1,0 +1,81 @@
+{
+  "description": "Base de erratas de hardware ARM64 e regras de plataforma Android (extraida de FEX-Emu, Box64 e Winlator-Ludashi)",
+  "android_platform_rules": {
+    "reserved_register_x18": {
+      "rule": "NUNCA atribuir x18 a registradores guest ou scratch no Android ARM64",
+      "reason": "Android reserva x18 para ShadowCallStack (SCS) e plataforma TLS (Box64EC arm64_mapping.h).",
+      "safe_pinned_range": ["x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28"]
+    },
+    "bad_signal_segv_maperr": {
+      "rule": "No handler SIGSEGV no Android, validar o endereco na tabela propria de VMAs antes de confiar em si_code == SEGV_MAPERR",
+      "reason": "Kernels Android/Qualcomm/Rockchip reportam SEGV_MAPERR (1) em vez de SEGV_ACCERR (2) em paginas PROT_READ (Box64 signals.c:1045)."
+    },
+    "va_space_39bit_and_high32": {
+      "rule": "Detectar VA de 39 bits (0x7F_FFFF_FFFF) vs 48 bits; em 32-bit x86 reservar 0x00000000..0x0000FFFF e 0xFFFF0000..0xFFFFFFFF com PROT_NONE",
+      "reason": "Evita colisoes de ponteiro negativo (-1 / INVALID_HANDLE_VALUE) e alocacoes de drivers acima de 4 GB (Box64 custommem.c + FEX 64BitAllocator)."
+    }
+  },
+  "cpu_errata": [
+    {
+      "id": "ARM_ERRATA_3877900",
+      "source": "FEX-Emu HostFeatures.cpp:407-485",
+      "implementer": "0x41",
+      "affected_part_numbers": ["0xd4e", "0xd82", "0xd85", "0xd8c", "0xd90", "0xd4f", "0xd84", "0xd83"],
+      "affected_cores": ["Cortex-X3 (SD 8 Gen 2 / Dimensity 9200)", "Cortex-X4 (SD 8 Gen 3 / Dimensity 9300)", "Cortex-X925 (Dimensity 9400)", "Cortex-C1Ultra", "Cortex-C1Premium", "Neoverse-V2/V3/V3AE"],
+      "symptom": "LDAPUR/LDAPURB/LDAPURH (FEAT_LRCPC2) executam com ordenacao pesada de LDAR completo em vez de RCpc relaxado.",
+      "workaround": "Desativar SupportsTSOImm9 (-mattr=-rcpc-immo) se QUALQUER nucleo da CPU corresponder; usar LDAPR."
+    },
+    {
+      "id": "QUALCOMM_ORYON_DCZVA_RNDRRS",
+      "source": "FEX-Emu HostFeatures.cpp:407-485",
+      "implementer": "0x51",
+      "affected_part_numbers": ["0x001", "0x002"],
+      "affected_cores": ["Qualcomm Oryon 1 (Snapdragon X Elite)", "Qualcomm Oryon 3 (Snapdragon 8 Elite)"],
+      "symptom": "RNDRRS falha consistentemente e DC ZVA causa stalls graves em barreiras de memoria.",
+      "workaround": "Desabilitar PreferZVAForVZero e SupportsRAND; usar STP Q/XZR para zeroing."
+    },
+    {
+      "id": "SDM665_KGSL_PWRCTRL_LATCH",
+      "source": "DFDRecomp Mi A3 Hardware Verification",
+      "soc": "Qualcomm Snapdragon 665 (SM6125 / Adreno 610 / kernel 4.14)",
+      "symptom": "adrenotools_set_turbo(true) / KGSL_PROP_PWRCTRL=0 trava a GPU Adreno 610 no clock ocioso (~180 MHz, 8 FPS) e fica latched no kernel.",
+      "workaround": "Manter KGSL turbo estritamente opt-in (DFD_GPU_TURBO=1) e nunca ativar automaticamente em Adreno 610 / SDM665."
+    },
+    {
+      "id": "ARMV8_0_NO_LSE",
+      "source": "DFDRecomp Mi A3 / Box64",
+      "soc": "Snapdragon 665 (Kryo 260 / Cortex-A73 ARMv8.0)",
+      "symptom": "Binarios compilados com -march=armv8.2-a emitem LDADDAL/CASAL -> SIGILL.",
+      "workaround": "Distribuir dual-build: -march=armv8-a (LL/SC ou -moutline-atomics) e -march=armv8.2-a+rcpc, selecionado via AT_HWCAP (HWCAP_ATOMICS)."
+    }
+  ],
+  "gpu_driver_errata": [
+    {
+      "id": "ADRENO_UMA_UNCACHED_TSO",
+      "source": "FEX-Emu EnvironmentVariablesHandling.cpp:11-30",
+      "driver": "Mesa Turnip (Freedreno)",
+      "env_fix": { "tu_override_uncached_as_cache_coherent": "true" },
+      "reason": "Evita stalls catastroficos em acessos acquire/release (LDAPR/STLR) sobre mapeamentos GPU UMA sem cache."
+    },
+    {
+      "id": "ADRENO_610_SYSMEM_BANDWIDTH_TRAP",
+      "source": "Winlator-Ludashi Analysis + Mi A3 Verification",
+      "gpu": "Adreno 610 (FD610, LPDDR4X 14.9 GB/s)",
+      "env_fix": {
+        "TU_DEBUG": "noconform",
+        "TU_AUTOTUNE_ALGO": "prefer_gmem",
+        "FD_DEV_FEATURES": "has_gmem_fast_clear=1:has_early_preamble=1",
+        "MESA_SHADER_CACHE_DISABLE": "false",
+        "MESA_DISK_CACHE_SINGLE_FILE": "1"
+      },
+      "reason": "NUNCA forcar TU_DEBUG=sysmem na Adreno 610 (destroi TBDR GMEM/LRZ e satura a banda LPDDR4X)."
+    },
+    {
+      "id": "DXVK_UMA_DEVICE_LOCAL_CONSTANTS",
+      "source": "DFDRecomp Mi A3 Verification",
+      "driver": "DXVK 1.9.x / 2.x em GPUs Mobile UMA",
+      "dxvk_conf": { "d3d9.deviceLocalConstantBuffers": "False" },
+      "reason": "Em GPUs UMA mobile (Adreno/Mali), deviceLocalConstantBuffers=True multiplica copias por staging buffer (derruba de 25 FPS para 7 FPS)."
+    }
+  ]
+}

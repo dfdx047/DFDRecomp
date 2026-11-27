@@ -1,0 +1,75 @@
+{
+  "description": "Perfis otimizados de GPU Vulkan / Turnip / DXVK para Android (consolidado de Winlator-Ludashi v5.0, FEX-Emu e validacoes no Mi A3)",
+  "profiles": {
+    "adreno_610_sd665": {
+      "match_gpu_substrings": ["Adreno (TM) 610", "FD610"],
+      "recommended_driver": "Turnip v27.0.0-R3 (Vulkan 1.3/1.4 com suporte FD610)",
+      "turnip_env": {
+        "TU_DEBUG": "noconform",
+        "TU_AUTOTUNE_ALGO": "prefer_gmem",
+        "FD_DEV_FEATURES": "has_gmem_fast_clear=1:has_early_preamble=1",
+        "tu_override_uncached_as_cache_coherent": "true",
+        "MESA_SHADER_CACHE_DISABLE": "false",
+        "MESA_SHADER_CACHE_MAX_SIZE": "512MB",
+        "MESA_DISK_CACHE_SINGLE_FILE": "1"
+      },
+      "dxvk_conf": {
+        "d3d9.floatEmulation": "False",
+        "d3d9.strictPow": "False",
+        "d3d9.invariantPosition": "False",
+        "d3d9.strictConstantCopies": "False",
+        "d3d9.deviceLocalConstantBuffers": "False",
+        "d3d9.allowDiscard": "True",
+        "d3d9.allowDoNotWait": "True",
+        "d3d9.maxFrameLatency": "3",
+        "d3d9.numBackBuffers": "3",
+        "dxvk.numCompilerThreads": "4"
+      },
+      "cpu_affinity": {
+        "big_cores": [4, 5, 6, 7],
+        "little_cores": [0, 1, 2, 3],
+        "max_guest_cpus": 4,
+        "kgsl_turbo_safe": false
+      },
+      "recommended_render_size": "960x540",
+      "recommended_upscaler": "sgsr_fp16"
+    },
+    "adreno_6xx_mid_high": {
+      "match_gpu_substrings": ["Adreno (TM) 640", "Adreno (TM) 650", "Adreno (TM) 660", "Adreno (TM) 642"],
+      "recommended_driver": "Turnip v27.0.0+",
+      "turnip_env": {
+        "TU_DEBUG": "noconform",
+        "TU_AUTOTUNE_ALGO": "profiled",
+        "tu_override_uncached_as_cache_coherent": "true",
+        "MESA_SHADER_CACHE_DISABLE": "false",
+        "MESA_SHADER_CACHE_MAX_SIZE": "1G",
+        "MESA_DISK_CACHE_SINGLE_FILE": "1"
+      },
+      "cpu_affinity": { "max_guest_cpus": 8, "kgsl_turbo_safe": true }
+    },
+    "adreno_7xx_8xx_flagship": {
+      "match_gpu_substrings": ["Adreno (TM) 730", "Adreno (TM) 740", "Adreno (TM) 750", "Adreno (TM) 830"],
+      "recommended_driver": "Turnip v27.0.0+ ou driver Qualcomm nativo Vulkan 1.3",
+      "turnip_env": {
+        "TU_DEBUG": "noconform",
+        "TU_AUTOTUNE_ALGO": "profiled",
+        "tu_override_uncached_as_cache_coherent": "true",
+        "MESA_SHADER_CACHE_DISABLE": "false",
+        "MESA_SHADER_CACHE_MAX_SIZE": "1G",
+        "MESA_DISK_CACHE_SINGLE_FILE": "1"
+      },
+      "cpu_affinity": { "max_guest_cpus": 8, "kgsl_turbo_safe": true }
+    },
+    "mali_vulkan": {
+      "match_gpu_substrings": ["Mali-"],
+      "recommended_driver": "Sistema (Vulkan nativo) + DXVK 1.10.3/2.x + transcodificacao BCn->ETC2 em threads",
+      "turnip_env": {},
+      "dxvk_conf": {
+        "d3d9.floatEmulation": "False",
+        "d3d9.deviceLocalConstantBuffers": "False",
+        "d3d9.maxFrameLatency": "2"
+      },
+      "bcn_transcode_required": true
+    }
+  }
+}
