@@ -1,0 +1,34 @@
+# Builds e artefatos compilados
+build/
+out/
+.gradle/
+android/.gradle/
+android/local.properties
+android/app/build/
+android/build/
+*.o
+*.a
+*.so
+*.apk
+*.aab
+*.profraw
+*.profdata
+
+# Binarios de jogos (nunca versionar arquivos protegidos por direitos autorais)
+*.exe
+*.dll
+*.xex
+*.zdat
+*.cpk
+*.usm
+*.bnk
+games/*/gen/
+games/*/output/
+games/*/data/
+
+# IDEs / temporarios
+.idea/
+.vscode/
+*.swp
+*~
+compile_commands.json

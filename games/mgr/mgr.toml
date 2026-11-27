@@ -1,0 +1,45 @@
+# Configuracao do DFDRecomp para Metal Gear Rising: Revengeance (PC x86 32-bit, Steam/D3D9)
+# Nenhum arquivo do jogo e distribuido neste repositorio; informe o caminho local do executavel.
+
+[game]
+name = "Metal Gear Rising: Revengeance (PC x86)"
+pe_path = "/home/dfdx047/Downloads/Compressed/Metal gear rising revengeace/METAL GEAR RISING REVENGEANCE.exe"
+
+[analysis]
+scan_relocations = true
+scan_vtables_rtti = true
+scan_vtables_heuristic = true
+scan_jump_tables = true
+follow_tail_jumps = true
+max_vtable_slots = 512
+min_vtable_slots = 2
+max_jump_table_entries = 512
+
+[codegen]
+functions_per_file = 2000
+output_dir = "generated/mgr"
+# Funcoes que exijam precisao x87 de 80 bits via softfloat (preencher conforme testes diferenciais)
+x87_80bit_functions = []
+
+[functions]
+# Enderecos extras descobertos manualmente ou via log do fallback Unicorn
+extra = []
+
+# Enderecos que sabidamente sao dados/lixo e nao devem ser decodificados como funcoes
+exclude = [
+    "0x0065C990", # Tabela/dados em .text que decodificam instrucoes invalidas (arpl/loopne)
+]
+
+[functions.names]
+# Nomes conhecidos do executavel do MGR PC para facilitar diagnostico e relatorios
+"0x00FDEB47" = "WinMainCRTStartup"
+"0x00DD5650" = "mgr_debug_print_a"
+"0x00DD56A0" = "mgr_debug_print_b"
+"0x009EE540" = "mgr_startup_scene"
+"0x0141AD60" = "mgr_hot_sse_loop"
+
+# Overrides manuais de jump tables de switch (adicionar conforme necessario)
+# [[jump_tables]]
+# branch_va = "0x00401234"
+# table_va = "0x00405000"
+# entry_count = 8
