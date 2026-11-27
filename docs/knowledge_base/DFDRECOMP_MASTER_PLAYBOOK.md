@@ -17,8 +17,10 @@ Este documento unifica toda a engenharia extraída do **FEX-Emu**, **Box64**, **
      - `CVTT*2SI`/`CVTPS2DQ` com `0x80000000` (integer indefinite) usando `FEAT_FRINTTS` (`frint32z + fcvtzs`) quando disponível.
    - **Otimizações de CPU (onde nascem os 60 FPS!)**:
      - **Análise de vivacidade de flags de 6 bits (`{V,C,Z,N,P,A}`) + `OP_INVALIDATEFLAGS` (`poison` kills)** + elisão interprocedural (`SAFEFLAGS=0` para C/C++).
-     - **ABI ARM64 com registradores fixos (`x19..x28`, preservando `x18` no Android!)**: mantém `EAX..EDI`, `cpu*` e `mem_base` residentes em registradores callee-saved — zera loads/stores de contexto e `mrs TPIDR_EL0` em chamadas diretas (`BL`/`RET` preservando hardware RAS!).
-     - **`[[clang::preserve_all]]`** em `x86_icall`, `recomp_dispatch_fast`, `x86_kernel` e helpers lentos — elimina spills de registradores NEON/GPR nas fronteiras.
+      - **ABI ARM64 com 6 registradores fixos (`-ffixed-x23..x28`, mantendo `x19..x22` livres para o Clang e `x18` intacto para Android ShadowCallStack!)**: mantém `EAX/ECX/EDX/ESP` (`w25/w24/w23/w26`), `cpu*` (`x27`) e `mem_base` (`x28`) residentes em registradores — e elide leituras/escritas de `EBX/ESI/EDI/EBP` em compile-time via `__builtin_constant_p`. **Lições críticas validadas no Clang 19 AArch64**: (a) reservar 9 registradores (`-ffixed-x20..x28`) deixa só `x19` callee-saved e explode o `RAGreedy` (3m50s/shard e +12% de spills); 6 fixos compila mais rápido e menor que o baseline! (b) leituras de `w23..w26` **DEVEM** ser `__asm__ volatile` atômico (sem `volatile`, o passe `Sink` do LLVM move `mov w?, w25` para depois de `bl callee`, corrompendo registradores!).
+      - **`[[clang::preserve_all]]` folha com ZERO spills** em `x86_icall`, `recomp_dispatch_fast`, `x86_kernel` e helpers lentos — **duas regras de ouro validadas no Clang/LLVM 19 AArch64**:
+        1. Nenhuma chamada a funções comuns (inclusive `__cxa_guard_acquire` de `static` local ou fallback `thread_local`) pode ficar no caminho quente da função `preserve_all`, senão o Clang salva `q8..q31` (24 registradores NEON) na pilha.
+        2. **Bug real do backend LLVM 19 AArch64 (`AArch64FrameLowering` `stp imm7` overflow):** quando uma função marcada `preserve_all` salva >504 bytes de registradores callee-saved (ex.: `q8..q31` + `x9..x15` + `x19..x30` = `0x220` bytes após inlining guiado por PGO!), o LLVM 19 emite `stp x22, x21, [sp, #-0x200]` / `stp x20, x19, [sp, #-0x1f0]` (overflow de 7 bits com sinal!), corrompendo `x19..x22`! **Contorno definitivo:** despachar o slow-path por um trampolim assembly manual (`preserve_all` em 2 blocos de pilha `<= 384 B`, todos os offsets `<= 0x160`) que chama o C++ normal AAPCS64.
      - **NEON nativo (`float32x4_t` / `uint32x4_t` / `vzip`/`vuzp`/`__builtin_shufflevector`)** + liveness de upper-lanes (`xmms_unneeded`) + `SSE_FLUSHTO0` (`LDMXCSR -> FPCR.FZ`).
      - **x87 em `double` SSA por função** (`X87DOUBLE=1`, com bypass de cópia bruta `FLD/FSTP` e slow-path `noinline cold` para re-centragem da janela x87; `X87DOUBLE=2` opcional para jogos com CW de 24 bits e softfloat 80-bit opcional via TOML).
      - **`CDQ`/`XOR EDX,EDX` + `IDIV`/`DIV` narrowing** (evita `__divti3`), `PAUSE -> SEVL; WFE`, `REP MOVSB` em 8 bytes.
@@ -29,10 +31,10 @@ Este documento unifica toda a engenharia extraída do **FEX-Emu**, **Box64**, **
    - Dual-build `.so`: `-march=armv8-a` (ARMv8.0, Mi A3/SD665) e `-march=armv8.2-a+rcpc` (respeitando Errata 3877900: sem `LDAPUR` em Cortex-X3/X4/X925!).
    - **`-O2` global + `-O3` seletivo nos shards quentes** (protege o L1 I-cache de 64 KB do Cortex-A73).
    - **PGO (Profile-Guided Optimization) + ThinLTO (`-flto=thin`)**:
-     1. Compilar build instrumentada com `-fprofile-generate=/data/data/<pkg>/files/pgo`.
-     2. Rodar 60–90 segundos de gameplay real no aparelho alvo -> coletar `.profraw`.
+     1. Compilar build instrumentada com `-fprofile-generate` (em Android, usar `dfd::rt::pgo_tick_frame()` via `__llvm_profile_set_filename` + `__llvm_profile_write_file()` no `Present()` — nunca depender de `atexit`, pois `am force-stop` mata com `SIGKILL`!).
+     2. Rodar 60–90 segundos de gameplay real no aparelho alvo -> coletar `.profraw` via `tools/pgo_collect_android.sh`.
      3. Mesclar com `llvm-profdata merge -o game.profdata *.profraw`.
-     4. Recompilar a build final com `-fprofile-use=game.profdata -flto=thin` -> inline automático entre shards das funções quentes e agrupamento hot/cold de páginas na L1 I-cache!
+     4. Recompilar a build final com `-fprofile-use=game.profdata -flto=thin` nos shards quentes + runtime -> inline automático entre shards das funções quentes e agrupamento hot/cold de páginas na L1 I-cache!
 5. **Fase 5 — Runtime Android, Vulkan/DXVK/Turnip e Launcher**:
    - **Memória/Sinais**: espaço virtual de 4 GB + `preserve_highest32()`, proteção `BAD_SIGNAL` (`SEGV_MAPERR -> SEGV_ACCERR`), `SIGBUS` fixup, `mprotect` shadow dirty-page tracking para locks D3D9, `MGR_LUMA_EVERY=16` contra readbacks HDR `SYSTEMMEM`.
    - **Sincronização/Scheduler**: `FastCS` / tabelas O(1) para eventos/semáforos/mutexes, `futex` 3-estados + `WFE` spin-wait, `MAXCPU=4` em SoCs 4+4, afinidade Big.LITTLE (lógica/render nos BIG; áudio/I/O nos LITTLE), **ADPF** dinâmico (`APerformanceHintManager`).

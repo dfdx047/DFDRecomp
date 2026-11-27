@@ -19,7 +19,7 @@ option(DFD_ENABLE_UNICORN   "Habilitar Unicorn Engine (fallback de runtime e tes
 option(DFD_ENABLE_THINLTO   "Habilitar ThinLTO (-flto=thin) para inlining cross-shard no Android/Clang" OFF)
 option(DFD_PGO_GENERATE     "Instrumentar build para coleta de PGO em hardware real (-fprofile-generate)" OFF)
 set(DFD_PGO_USE "" CACHE FILEPATH "Caminho para arquivo .profdata mesclado para otimizacao PGO (-fprofile-use)")
-option(DFD_ARM64_PINNED_ABI "Ativar ABI fixa ARM64 (-ffixed-x20..x28, preservando x18) para shards gerados" OFF)
+option(DFD_ARM64_PINNED_ABI "Ativar ABI fixa ARM64 de 6 registradores (-ffixed-x23..x28, x19..x22 livres, x18 preservado) para shards gerados" OFF)
 set(DFD_UNICORN_PREBUILT_LIB "" CACHE FILEPATH "Opcional: caminho para libunicorn.a/.so pre-compilada para acelerar build local")
 
 if(ANDROID)

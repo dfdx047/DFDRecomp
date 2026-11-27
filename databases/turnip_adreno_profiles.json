@@ -6,13 +6,12 @@
       "recommended_driver": "Turnip v27.0.0-R3 (Vulkan 1.3/1.4 com suporte FD610)",
       "turnip_env": {
         "TU_DEBUG": "noconform",
-        "TU_AUTOTUNE_ALGO": "prefer_gmem",
-        "FD_DEV_FEATURES": "has_gmem_fast_clear=1:has_early_preamble=1",
         "tu_override_uncached_as_cache_coherent": "true",
         "MESA_SHADER_CACHE_DISABLE": "false",
         "MESA_SHADER_CACHE_MAX_SIZE": "512MB",
         "MESA_DISK_CACHE_SINGLE_FILE": "1"
       },
+      "avoid_env_notes": "NAO ativar TU_AUTOTUNE_ALGO=prefer_gmem nem FD_DEV_FEATURES=has_early_preamble=1 na Adreno 610 (GMEM 256 KB): medido no Mi A3 degradou Present de 0,14-12,5 ms para 30-36 ms (-35% FPS).",
       "dxvk_conf": {
         "d3d9.floatEmulation": "False",
         "d3d9.strictPow": "False",

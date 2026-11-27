@@ -120,7 +120,7 @@ struct KgslSampler {
         KgslShadowProp sp{};
         KgslDeviceGetProperty prop{kKgslPropShadow, &sp, sizeof(sp)};
         if (ioctl(fd, kIoctlKgslGetProp, &prop) == 0 && sp.size >= 64) {
-            void* p = mmap(nullptr, sp.size, PROT_READ, MAP_SHARED, fd, 0);
+            void* p = mmap(nullptr, sp.size, PROT_READ, MAP_SHARED, fd, static_cast<off_t>(sp.gpuaddr));
             if (p != MAP_FAILED) {
                 memstore = static_cast<volatile uint32_t*>(p);
                 map_size = sp.size;
@@ -134,10 +134,16 @@ struct KgslSampler {
     int sample_percent() {
         init_once();
         if (!memstore) return -1;
-        // Memstore KGSL: word 0 = soptimestamp (submitted/started), word 4 = eoptimestamp (retired)
-        const uint32_t sop = memstore[0];
-        const uint32_t eop = memstore[4];
-        if (sop != eop) ++busy_ticks;
+        // Memstore KGSL: cada slot de contexto ocupa 32 bytes (word +0 = sop, word +2 = eop);
+        // varre ate 64 slots para detectar trabalho ativo em qualquer ringbuffer/contexto Vulkan.
+        const size_t slots = std::min<size_t>(map_size / 32u, 64u);
+        bool active = false;
+        for (size_t i = 0; i < slots; ++i) {
+            const uint32_t sop = memstore[i * 8u + 0u];
+            const uint32_t eop = memstore[i * 8u + 2u];
+            if (sop != eop) { active = true; break; }
+        }
+        if (active) ++busy_ticks;
         ++total_ticks;
         if (total_ticks >= 32) {
             int pct = static_cast<int>((busy_ticks * 100u) / total_ticks);
@@ -262,16 +268,15 @@ void AndroidPlatform::apply_turnip_adreno_tuning(const std::string& gpu_name) {
     setenv("MESA_SHADER_CACHE_MAX_SIZE", "512MB", 0);
     setenv("MESA_DISK_CACHE_SINGLE_FILE", "1", 0);
 
-    // 3. Perfil especifico Adreno 610 (Mi A3 / SD665): NUNCA usar sysmem; priorizar GMEM + fast_clear + early_preamble!
+    // 3. Perfil Adreno validado no Mi A3 (SD665 / Adreno 610):
+    //    NAO forcar TU_AUTOTUNE_ALGO=prefer_gmem nem FD_DEV_FEATURES=has_early_preamble=1 na Adreno 610
+    //    (GMEM de 256 KB gera excesso de tiles/resolves em MRT deferred e degradou Present de 0,14-12,5 ms -> 30-36 ms).
     const bool is_adreno_610 = (gpu_name.find("610") != std::string::npos || gpu_name.find("FD610") != std::string::npos);
     setenv("TU_DEBUG", "noconform", 0);
     if (!cfg.tu_autotune.empty()) {
         setenv("TU_AUTOTUNE_ALGO", cfg.tu_autotune.c_str(), 0);
-    } else {
-        setenv("TU_AUTOTUNE_ALGO", is_adreno_610 ? "prefer_gmem" : "profiled", 0);
-    }
-    if (is_adreno_610) {
-        setenv("FD_DEV_FEATURES", "has_gmem_fast_clear=1:has_early_preamble=1", 0);
+    } else if (!is_adreno_610) {
+        setenv("TU_AUTOTUNE_ALGO", "profiled", 0);
     }
 #else
     (void)gpu_name;
