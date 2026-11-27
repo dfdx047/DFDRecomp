@@ -2,6 +2,7 @@
 #include "dfd/codegen.hpp"
 #include "dfd/config.hpp"
 #include "dfd/pe_image.hpp"
+#include "dfd/profile_db.hpp"
 #include "dfd/report.hpp"
 
 #include <algorithm>
@@ -27,6 +28,7 @@ void print_usage(const char* argv0) {
         << "  --per-file <N>       Maximo de funcoes por arquivo .cpp (padrao: 2000 ou TOML)\n"
         << "  --flag-liveness      Ativa analise de vivacidade de flags (Fase 7, recomendado)\n"
         << "  --abi-dead-flags     Assume CF..OF mortos em CALL/RET (ABI Win32 C/C++, maxima velocidade)\n"
+        << "  --profile-db <toml>  Base unificada de perfis Box64/FEX/DFD (padrao: databases/game_profiles.toml)\n"
         << "  --no-comments        Omite comentarios de disassembly por instrucao no C++ gerado\n"
         << "  --quiet              Nao imprime o relatorio completo no terminal\n"
         << "  --help               Mostra esta ajuda\n";
@@ -40,6 +42,7 @@ int main(int argc, char** argv) {
     std::filesystem::path report_path;
     std::filesystem::path json_path;
     std::filesystem::path emit_dir;
+    std::filesystem::path profile_db_path;
     uint32_t per_file_override = 0;
     bool emit_comments = true;
     bool flag_liveness = false;
@@ -70,6 +73,8 @@ int main(int argc, char** argv) {
         } else if (arg == "--abi-dead-flags") {
             flag_liveness = true;
             abi_dead_flags = true;
+        } else if (arg == "--profile-db" && i + 1 < argc) {
+            profile_db_path = argv[++i];
         } else if (arg == "--quiet") {
             quiet = true;
         } else {
@@ -101,6 +106,42 @@ int main(int argc, char** argv) {
     if (!pe.load_from_file(pe_path, erro)) {
         std::cerr << "[ERRO] " << erro << "\n";
         return 1;
+    }
+
+    // Consulta automatica na base unificada Box64 + FEX + DFDRecomp (databases/game_profiles.toml)
+    if (profile_db_path.empty() && std::filesystem::exists("databases/game_profiles.toml")) {
+        profile_db_path = "databases/game_profiles.toml";
+    }
+    if (!profile_db_path.empty() && std::filesystem::exists(profile_db_path)) {
+        dfd::ProfileDatabase pdb;
+        std::string pdb_err;
+        if (pdb.load_from_toml(profile_db_path, pdb_err)) {
+            const auto prof = pdb.resolve(pe_path.filename().string());
+            std::cout << "[DFDRecomp] Base de perfis (" << pdb.profile_count() << " jogos): "
+                      << (prof.matched_key.empty() ? "padrao otimizado" : (prof.matched_key + " [" + prof.source + "]"))
+                      << " | TSO=" << prof.tso_mode
+                      << " SAFEFLAGS=" << prof.safe_flags
+                      << " X87=" << prof.x87_precision
+                      << " FASTROUND=" << prof.fast_round
+                      << " FLUSHTO0=" << (prof.sse_flushto0 ? 1 : 0)
+                      << " MAXCPU=" << prof.max_cpu
+                      << " TU=" << prof.tu_autotune << "\n";
+            if (!abi_dead_flags && prof.safe_flags == 0) {
+                flag_liveness = true;
+                abi_dead_flags = true;
+            }
+        }
+    }
+    if (pe.load_config().has_volatile_metadata) {
+        std::cout << "[DFDRecomp] PE /volatile:metadata detectado: "
+                  << pe.load_config().volatile_access_rvas.size() << " RVAs volateis, "
+                  << pe.load_config().volatile_info_ranges.size() << " faixas seguras (elisao de TSO pronta)\n";
+    }
+    if (pe.load_config().has_unity_mono_imports) {
+        std::cout << "[DFDRecomp] Engine Unity/Mono detectada -> habilitando protecao TSO SPSC (0x80/0x84/0xC0/0xC4)\n";
+    }
+    if (pe.load_config().has_onetbb_rtti) {
+        std::cout << "[DFDRecomp] Intel oneTBB detectado -> recomendando isolamento STRONGMEM=4 na janela do scheduler\n";
     }
 
     std::cout << "[DFDRecomp] Analisando funcoes, vtables, relocacoes e jump tables com Zydis...\n";

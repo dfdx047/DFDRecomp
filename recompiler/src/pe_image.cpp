@@ -536,6 +536,48 @@ void PeImage::parse_load_config() {
             }
         }
     }
+
+    // PE32 IMAGE_LOAD_CONFIG_DIRECTORY32.VolatileMetadataPointer @ +0x9C (156), estruturado pelo MSVC /volatile:metadata
+    if (struct_size >= 160 && *off + 160 <= raw_.size()) {
+        const uint32_t vol_va = raw_u32(*off + 156);
+        if (vol_va != 0 && is_va_in_image(vol_va)) {
+            uint32_t v_size = 0, acc_rva = 0, acc_size = 0, rng_rva = 0, rng_size = 0;
+            if (read_u32(vol_va + 0, v_size) && v_size >= 24 &&
+                read_u32(vol_va + 8, acc_rva) && read_u32(vol_va + 12, acc_size) &&
+                read_u32(vol_va + 16, rng_rva) && read_u32(vol_va + 20, rng_size)) {
+                load_config_.has_volatile_metadata = true;
+                load_config_.volatile_metadata_va = vol_va;
+                const uint32_t acc_cnt = std::min<uint32_t>(acc_size / 4u, 262144u);
+                for (uint32_t i = 0; i < acc_cnt; ++i) {
+                    uint32_t rva = 0;
+                    if (!read_u32(image_base_ + acc_rva + i * 4u, rva)) break;
+                    load_config_.volatile_access_rvas.push_back(rva);
+                }
+                const uint32_t rng_cnt = std::min<uint32_t>(rng_size / 8u, 65536u);
+                for (uint32_t i = 0; i < rng_cnt; ++i) {
+                    uint32_t rva = 0, sz = 0;
+                    if (!read_u32(image_base_ + rng_rva + i * 8u, rva) ||
+                        !read_u32(image_base_ + rng_rva + i * 8u + 4u, sz)) break;
+                    load_config_.volatile_info_ranges.push_back(PeVolatileRange{rva, sz});
+                }
+            }
+        }
+    }
+
+    // Fingerprinting automatico de Unity/Mono (FEX MonoHacks / Box64 UnityPlayer) e Intel oneTBB
+    for (const auto& imp : imports_) {
+        std::string low = imp.dll_name;
+        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (low.find("mono") != std::string::npos || low.find("unityplayer") != std::string::npos) {
+            load_config_.has_unity_mono_imports = true;
+            break;
+        }
+    }
+    const std::string_view raw_sv(reinterpret_cast<const char*>(raw_.data()), raw_.size());
+    if (raw_sv.find("N3tbb6detail2r110task_proxyE") != std::string_view::npos ||
+        raw_sv.find("wait_context_vertex") != std::string_view::npos) {
+        load_config_.has_onetbb_rtti = true;
+    }
 }
 
 } // namespace dfd

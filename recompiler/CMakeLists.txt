@@ -1,6 +1,7 @@
 # Biblioteca do recompilador (reutilizavel pelos testes unitarios e pelo CLI)
 add_library(dfd_recomp_core STATIC
     src/config.cpp
+    src/profile_db.cpp
     src/pe_image.cpp
     src/analyzer.cpp
     src/report.cpp

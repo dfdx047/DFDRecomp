@@ -90,12 +90,27 @@ struct PeTlsInfo {
     std::vector<uint32_t> callback_vas;
 };
 
+struct PeVolatileRange {
+    uint32_t rva_start = 0;
+    uint32_t size = 0;
+};
+
 struct PeLoadConfigInfo {
     bool present = false;
     uint32_t security_cookie_va = 0;   // Cookie /GS
     uint32_t seh_handler_table_va = 0;
     uint32_t seh_handler_count = 0;
     std::vector<uint32_t> seh_handler_vas;
+
+    // PE /volatile:metadata (FEX-Emu / Box64 / ARM64EC): permite elidir TSO no modulo inteiro exceto nos RVAs volateis!
+    bool has_volatile_metadata = false;
+    uint32_t volatile_metadata_va = 0;
+    std::vector<uint32_t> volatile_access_rvas;
+    std::vector<PeVolatileRange> volatile_info_ranges;
+
+    // Assinaturas automaticas de engines (Unity/Mono SPSC 0x80/0x84/0xC0/0xC4 e Intel oneTBB)
+    bool has_unity_mono_imports = false;
+    bool has_onetbb_rtti = false;
 };
 
 struct PeDataDirectory {
