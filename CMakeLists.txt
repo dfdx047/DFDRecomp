@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(DFDRecomp
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Recompilador estatico x86 PE32 para Android ARM64"
-    LANGUAGES C CXX
+    LANGUAGES C CXX ASM
 )
 
 set(CMAKE_CXX_STANDARD 20)
@@ -16,6 +16,10 @@ option(DFD_BUILD_RECOMPILER "Compilar ferramenta recompiladora offline (PC: Linu
 option(DFD_BUILD_RUNTIME    "Compilar biblioteca de runtime (PC host / Android .so)" ON)
 option(DFD_BUILD_TESTS      "Compilar testes unitarios e diferenciais" ON)
 option(DFD_ENABLE_UNICORN   "Habilitar Unicorn Engine (fallback de runtime e testes diferenciais)" ON)
+option(DFD_ENABLE_THINLTO   "Habilitar ThinLTO (-flto=thin) para inlining cross-shard no Android/Clang" OFF)
+option(DFD_PGO_GENERATE     "Instrumentar build para coleta de PGO em hardware real (-fprofile-generate)" OFF)
+set(DFD_PGO_USE "" CACHE FILEPATH "Caminho para arquivo .profdata mesclado para otimizacao PGO (-fprofile-use)")
+option(DFD_ARM64_PINNED_ABI "Ativar ABI fixa ARM64 (-ffixed-x20..x28, preservando x18) para shards gerados" OFF)
 set(DFD_UNICORN_PREBUILT_LIB "" CACHE FILEPATH "Opcional: caminho para libunicorn.a/.so pre-compilada para acelerar build local")
 
 if(ANDROID)

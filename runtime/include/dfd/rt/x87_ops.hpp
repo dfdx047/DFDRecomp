@@ -30,15 +30,13 @@ inline void x87_sync_sw_top(X87State& f) {
 inline void x87_push(X87State& f, double v) {
     f.top = static_cast<uint8_t>((f.top - 1u) & 7u);
     f.st[f.top] = v;
-    f.tag[f.top] = 0; // valido
-    x87_sync_sw_top(f);
+    f.tag[f.top] = 0; // valido (sw.TOP sincronizado sob demanda em fnstsw/fnstenv/compare)
 }
 
 inline double x87_pop(X87State& f) {
     const double v = f.st[f.top];
     f.tag[f.top] = 3; // vazio
     f.top = static_cast<uint8_t>((f.top + 1u) & 7u);
-    x87_sync_sw_top(f);
     return v;
 }
 
@@ -53,17 +51,17 @@ inline void x87_init(X87State& f) {
     }
 }
 
-// Arredondamento conforme bits RC (10..11) do x87 Control Word
+// Arredondamento conforme bits RC (10..11) do x87 Control Word (caminho rapido FE_TONEAREST -> frintn ARM64)
 inline double x87_round_cw(double v, uint16_t cw) {
     if (!std::isfinite(v)) return v;
     const unsigned rc = (cw >> 10) & 3u;
-    switch (rc) {
-        case 0: return std::nearbyint(v); // Round to nearest (ties to even — assume FE_TONEAREST padrao)
-        case 1: return std::floor(v);     // Round down (-inf)
-        case 2: return std::ceil(v);      // Round up (+inf)
-        case 3: return std::trunc(v);     // Truncate toward zero
-        default: return v;
-    }
+#if defined(__GNUC__) || defined(__clang__)
+    if (__builtin_expect(rc == 0u, 1)) return std::nearbyint(v);
+#else
+    if (rc == 0u) return std::nearbyint(v);
+#endif
+    if (rc == 3u) return std::trunc(v);
+    return (rc == 1u) ? std::floor(v) : std::ceil(v);
 }
 
 // Conversao para inteiro com semantica exata x87 (indefinite 0x8000... em NaN/Inf/overflow)

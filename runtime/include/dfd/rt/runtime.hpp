@@ -154,9 +154,16 @@ inline void RegisterApi(const std::string& dll_name, const std::string& func_nam
 
 } // namespace dfd::rt
 
-// Funcoes C chamadas diretamente pelo codigo C++ gerado pelo recompilador
+// Funcoes C chamadas diretamente pelo codigo C++ gerado pelo recompilador.
+// Em Clang AArch64 com DFD_USE_PRESERVE_ALL, evita spills de registradores GPR/NEON nos pontos de icall/kernel.
+#if defined(__clang__) && defined(__aarch64__) && defined(DFD_USE_PRESERVE_ALL)
+#define DFD_PRESERVE_ALL __attribute__((preserve_all))
+#else
+#define DFD_PRESERVE_ALL
+#endif
+
 extern "C" {
-void x86_icall(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t target);
-void x86_kernel(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t id);
+DFD_PRESERVE_ALL void x86_icall(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t target);
+DFD_PRESERVE_ALL void x86_kernel(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t id);
 void x86_trap(dfd::rt::X86Context& ctx, uint32_t eip, const char* text);
 }

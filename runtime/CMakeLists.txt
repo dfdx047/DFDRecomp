@@ -10,11 +10,24 @@ set(DFD_RUNTIME_SOURCES
     src/android_platform.cpp
 )
 
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64" OR (ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a"))
+    list(APPEND DFD_RUNTIME_SOURCES src/arm64_trampoline.S)
+endif()
+
 if(DFD_ENABLE_UNICORN)
     list(APPEND DFD_RUNTIME_SOURCES src/unicorn_fallback.cpp)
 endif()
 
 add_library(dfd_runtime STATIC ${DFD_RUNTIME_SOURCES})
+
+if(DFD_ENABLE_THINLTO AND NOT MSVC)
+    target_compile_options(dfd_runtime PRIVATE -flto=thin)
+endif()
+if(DFD_PGO_GENERATE AND NOT MSVC)
+    target_compile_options(dfd_runtime PRIVATE -fprofile-generate)
+elseif(DFD_PGO_USE AND NOT MSVC)
+    target_compile_options(dfd_runtime PRIVATE "-fprofile-use=${DFD_PGO_USE}" -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled)
+endif()
 
 target_include_directories(dfd_runtime
     PUBLIC
@@ -44,6 +57,14 @@ if(ANDROID)
     add_library(${DFD_ANDROID_LIB_NAME} SHARED
         src/android_jni.cpp
     )
+    if(DFD_ENABLE_THINLTO)
+        target_link_options(${DFD_ANDROID_LIB_NAME} PRIVATE -flto=thin)
+    endif()
+    if(DFD_PGO_GENERATE)
+        target_link_options(${DFD_ANDROID_LIB_NAME} PRIVATE -fprofile-generate)
+    elseif(DFD_PGO_USE)
+        target_link_options(${DFD_ANDROID_LIB_NAME} PRIVATE "-fprofile-use=${DFD_PGO_USE}")
+    endif()
     target_link_libraries(${DFD_ANDROID_LIB_NAME}
         PRIVATE
             dfd_runtime

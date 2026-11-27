@@ -179,11 +179,11 @@ void Runtime::handle_trap(X86Context& ctx, uint32_t eip, const char* text) {
 
 extern "C" {
 
-void x86_icall(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t target) {
+DFD_PRESERVE_ALL void x86_icall(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t target) {
     dfd::rt::Runtime::instance().dispatch_icall(ctx, base, target);
 }
 
-void x86_kernel(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t id) {
+DFD_PRESERVE_ALL void x86_kernel(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t id) {
     dfd::rt::Runtime::instance().dispatch_kernel(ctx, base, id);
 }
 

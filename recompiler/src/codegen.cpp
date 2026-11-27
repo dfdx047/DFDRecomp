@@ -570,8 +570,7 @@ std::string CodeGenerator::generate_single_function_cpp(
       << " (origens: " << format_origins(fn.origins) << ", insns: " << sites.size() << ")\n";
     o << "extern \"C\" void __imp__" << sym << "(dfd::rt::X86Context& ctx, uint8_t* base) {\n";
     o << "    (void)base;\n";
-    o << "    uint32_t eax = ctx.eax, ecx = ctx.ecx, edx = ctx.edx, ebx = ctx.ebx;\n";
-    o << "    uint32_t esp = ctx.esp, ebp = ctx.ebp, esi = ctx.esi, edi = ctx.edi;\n";
+    o << "    DFD_LOAD_CTX();\n";
     o << "    uint8_t cf = ctx.cf, pf = ctx.pf, af = ctx.af, zf = ctx.zf, sf = ctx.sf, of = ctx.of, df = ctx.df;\n";
     o << "    (void)eax; (void)ecx; (void)edx; (void)ebx; (void)esp; (void)ebp; (void)esi; (void)edi;\n";
     o << "    (void)cf; (void)pf; (void)af; (void)zf; (void)sf; (void)of; (void)df;\n";
@@ -616,7 +615,10 @@ std::string CodeGenerator::generate_single_function_cpp(
         bool handled = false;
 
         // --- NOP / PAUSE / FENCES / INT3 ---
-        if (m == ZYDIS_MNEMONIC_NOP || m == ZYDIS_MNEMONIC_PAUSE ||
+        if (m == ZYDIS_MNEMONIC_PAUSE) {
+            o << "    dfd::rt::cpu_pause_hint();\n";
+            handled = true;
+        } else if (m == ZYDIS_MNEMONIC_NOP ||
             m == ZYDIS_MNEMONIC_LFENCE || m == ZYDIS_MNEMONIC_SFENCE || m == ZYDIS_MNEMONIC_MFENCE) {
             handled = true;
         } else if (m == ZYDIS_MNEMONIC_INT3) {
@@ -1195,7 +1197,8 @@ std::string CodeGenerator::generate_single_function_cpp(
               << "else { eax = ebx = ecx = edx = 0u; }\n";
             handled = true;
         } else if (m == ZYDIS_MNEMONIC_RDTSC) {
-            o << "    { static uint64_t dfd_tsc = 0x100000ULL; dfd_tsc += 100ULL; eax = static_cast<uint32_t>(dfd_tsc); edx = static_cast<uint32_t>(dfd_tsc >> 32); }\n";
+            // Usa contador de hardware CNTVCT_EL0 escalado (>= 2 GHz, tecnica Box64/FEX) no ARM64
+            o << "    { const uint64_t dfd_tsc = dfd::rt::read_scaled_rdtsc(); eax = static_cast<uint32_t>(dfd_tsc); edx = static_cast<uint32_t>(dfd_tsc >> 32); }\n";
             handled = true;
         }
         // --- CONTROLE DE FLUXO: CALL ---
@@ -1393,6 +1396,8 @@ bool CodeGenerator::generate(const CodegenRunOptions& opts, CodegenStats& out_st
           << "#include \"dfd/rt/x87_ops.hpp\"\n"
           << "#include \"dfd/rt/sse_ops.hpp\"\n"
           << "#include \"dfd/rt/runtime.hpp\"\n"
+          << "#include \"dfd/rt/android_platform.hpp\"\n"
+          << "#include \"dfd/rt/arm64_pinned_abi.hpp\"\n"
           << "#include <algorithm>\n"
           << "#include <cmath>\n"
           << "#include <cstdlib>\n\n"
@@ -1405,6 +1410,22 @@ bool CodeGenerator::generate(const CodegenRunOptions& opts, CodegenStats& out_st
           << "    extern \"C\" __attribute__((weak, alias(\"__imp__\" #name))) \\\n"
           << "    void name(dfd::rt::X86Context& ctx, uint8_t* base);\n"
           << "#endif\n\n"
+          << "#if defined(__aarch64__) && defined(DFD_PINNED_ABI)\n"
+          << "#define DFD_LOAD_CTX() DFD_PIN_LOCALS()\n"
+          << "#define DFD_FLUSH_CTX() do { \\\n"
+          << "    DFD_PIN_FLUSH_GPRS(); \\\n"
+          << "    ctx.cf = cf; ctx.pf = pf; ctx.af = af; ctx.zf = zf; \\\n"
+          << "    ctx.sf = sf; ctx.of = of; ctx.df = df; \\\n"
+          << "} while (0)\n\n"
+          << "#define DFD_RELOAD_CTX() do { \\\n"
+          << "    DFD_PIN_RELOAD_GPRS(); \\\n"
+          << "    cf = ctx.cf; pf = ctx.pf; af = ctx.af; zf = ctx.zf; \\\n"
+          << "    sf = ctx.sf; of = ctx.of; df = ctx.df; \\\n"
+          << "} while (0)\n"
+          << "#else\n"
+          << "#define DFD_LOAD_CTX() \\\n"
+          << "    uint32_t eax = ctx.eax, ecx = ctx.ecx, edx = ctx.edx, ebx = ctx.ebx; \\\n"
+          << "    uint32_t esp = ctx.esp, ebp = ctx.ebp, esi = ctx.esi, edi = ctx.edi\n"
           << "#define DFD_FLUSH_CTX() do { \\\n"
           << "    ctx.eax = eax; ctx.ecx = ecx; ctx.edx = edx; ctx.ebx = ebx; \\\n"
           << "    ctx.esp = esp; ctx.ebp = ebp; ctx.esi = esi; ctx.edi = edi; \\\n"
@@ -1416,7 +1437,8 @@ bool CodeGenerator::generate(const CodegenRunOptions& opts, CodegenStats& out_st
           << "    esp = ctx.esp; ebp = ctx.ebp; esi = ctx.esi; edi = ctx.edi; \\\n"
           << "    cf = ctx.cf; pf = ctx.pf; af = ctx.af; zf = ctx.zf; \\\n"
           << "    sf = ctx.sf; of = ctx.of; df = ctx.df; \\\n"
-          << "} while (0)\n\n"
+          << "} while (0)\n"
+          << "#endif\n\n"
           << "#define DFD_PUSH32(val) do { esp -= 4u; dfd::rt::mem_w32(base, esp, static_cast<uint32_t>(val)); } while (0)\n"
           << "#define DFD_POP32(dst)  do { (dst) = dfd::rt::mem_r32(base, esp); esp += 4u; } while (0)\n\n"
           << "extern \"C\" {\n";
