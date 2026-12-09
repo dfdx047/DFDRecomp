@@ -48,6 +48,7 @@ struct KernelObject {
     uint32_t thread_id = 0;
     uint32_t exit_code = 0;
     bool thread_done = false;
+    bool suspended = false;
     std::thread host_thread;
 
     // File / FileMapping
@@ -63,6 +64,10 @@ struct KernelObject {
 };
 
 // Nucleo do kernel Win32 emulado (threads reais, eventos, mutex, semaforos, TLS, timers, arquivos, paths)
+struct GuestThreadExit {
+    uint32_t exit_code = 0;
+};
+
 class KernelState {
 public:
     static KernelState& instance();
@@ -97,6 +102,7 @@ public:
     // Threads & TIB/TLS
     uint32_t alloc_tib_for_thread(uint32_t stack_base, uint32_t stack_size);
     uint32_t create_guest_thread(uint32_t start_va, uint32_t param, uint32_t stack_size, uint32_t creation_flags, uint32_t* out_tid);
+    uint32_t resume_guest_thread(uint32_t handle);
     uint32_t tls_alloc();
     bool tls_free(uint32_t idx);
     uint32_t tls_get(uint32_t idx) const;

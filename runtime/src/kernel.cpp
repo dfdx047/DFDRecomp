@@ -106,6 +106,10 @@ std::filesystem::path KernelState::resolve_guest_path(const std::string& win_pat
     }
 
     if (!p.empty() && p[0] == '/') {
+        if (p.rfind("/storage/", 0) == 0 || p.rfind("/data/", 0) == 0 ||
+            p.rfind("/sdcard/", 0) == 0 || p.rfind("/home/", 0) == 0) {
+            return std::filesystem::path(p);
+        }
         while (!p.empty() && p[0] == '/') p.erase(p.begin());
         return cfg.game_dir / p;
     }
@@ -256,7 +260,12 @@ uint32_t KernelState::wait_for_single(uint32_t handle, uint32_t timeout_ms) {
 
     bool ok = false;
     if (timeout_ms == kInfinite) {
-        obj->cv.wait(lk, ready);
+        if (!obj->cv.wait_for(lk, std::chrono::seconds(4), ready)) {
+            std::fprintf(stderr, "[DFD-WAIT-STUCK] tid=%u h=0x%X kind=%u signaled=%d sem=%d owner=%u\n",
+                         current_thread_id(), handle, static_cast<unsigned>(obj->kind),
+                         obj->signaled ? 1 : 0, obj->sem_count, obj->owner_tid);
+            obj->cv.wait(lk, ready);
+        }
         ok = true;
     } else if (timeout_ms == 0) {
         ok = ready();
@@ -301,6 +310,8 @@ uint32_t KernelState::wait_for_multiple(const std::vector<uint32_t>& handles, bo
     }
 
     // WaitAny: polling leve com backoff curto entre verificacoes nao-bloqueantes
+    auto t0 = std::chrono::steady_clock::now();
+    bool logged = false;
     while (true) {
         for (size_t i = 0; i < handles.size(); ++i) {
             if (wait_for_single(handles[i], 0) == kWaitObject0) {
@@ -309,6 +320,11 @@ uint32_t KernelState::wait_for_multiple(const std::vector<uint32_t>& handles, bo
         }
         if (timeout_ms == 0 || std::chrono::steady_clock::now() >= deadline) {
             return kWaitTimeout;
+        }
+        if (!logged && std::chrono::steady_clock::now() - t0 > std::chrono::seconds(4)) {
+            logged = true;
+            std::fprintf(stderr, "[DFD-WAITMULT-STUCK] tid=%u count=%zu h0=0x%X\n",
+                         current_thread_id(), handles.size(), handles[0]);
         }
         std::this_thread::sleep_for(std::chrono::microseconds(250));
     }
@@ -334,7 +350,7 @@ uint32_t KernelState::alloc_tib_for_thread(uint32_t stack_base, uint32_t stack_s
 }
 
 uint32_t KernelState::create_guest_thread(uint32_t start_va, uint32_t param, uint32_t stack_size,
-                                          uint32_t /*creation_flags*/, uint32_t* out_tid) {
+                                          uint32_t creation_flags, uint32_t* out_tid) {
     if (!mem_ || !mem_->base()) return 0;
     const uint32_t sz = std::max<uint32_t>(stack_size, 0x100000u); // minimo 1 MB
     const uint32_t stack_va = mem_->alloc_virtual(0, sz);
@@ -343,14 +359,27 @@ uint32_t KernelState::create_guest_thread(uint32_t start_va, uint32_t param, uin
     auto obj = std::make_shared<KernelObject>();
     obj->kind      = HandleKind::Thread;
     obj->thread_id = next_tid_.fetch_add(1u);
+    obj->suspended = ((creation_flags & 0x4u) != 0); // CREATE_SUSPENDED
     if (out_tid) *out_tid = obj->thread_id;
 
     const uint32_t h = add_object(obj);
     uint8_t* base = mem_->base();
+    const uint32_t real_fn = (param >= 0x1000u && param < 0x70000000u) ? mem_r32(base, param + 0x54u) : 0u;
+    std::fprintf(stderr, "[DFD-THREAD-CREATE] tid=%u h=0x%X start=0x%08X real_fn=0x%08X flags=0x%X\n",
+                 obj->thread_id, h, start_va, real_fn, creation_flags);
 
     obj->host_thread = std::thread([this, obj, base, start_va, param, stack_va, sz]() {
         tl_tid = obj->thread_id;
         tl_last_error = 0u;
+        {
+            std::unique_lock<std::mutex> lk(obj->mtx);
+            if (obj->suspended) {
+                if (!obj->cv.wait_for(lk, std::chrono::seconds(4), [&]() { return !obj->suspended; })) {
+                    std::fprintf(stderr, "[DFD-THREAD-STILL-SUSPENDED] tid=%u start=0x%08X\n", obj->thread_id, start_va);
+                    obj->cv.wait(lk, [&]() { return !obj->suspended; });
+                }
+            }
+        }
         const uint32_t tib_va = alloc_tib_for_thread(stack_va, sz);
 
         X86Context ctx{};
@@ -359,17 +388,40 @@ uint32_t KernelState::create_guest_thread(uint32_t start_va, uint32_t param, uin
         mem_w32(base, ctx.esp + 0u, 0xDEADBEEFu); // retorno sentinela
         mem_w32(base, ctx.esp + 4u, param);       // lpParameter (stdcall)
 
-        Runtime::instance().dispatch_icall(ctx, base, start_va);
+        uint32_t exit_code = 0;
+        try {
+            Runtime::instance().dispatch_icall(ctx, base, start_va);
+            exit_code = ctx.eax;
+        } catch (const GuestThreadExit& ex) {
+            exit_code = ex.exit_code;
+        }
 
+        std::fprintf(stderr, "[DFD-THREAD-EXIT] tid=%u start=0x%08X exit=0x%X\n",
+                     obj->thread_id, start_va, exit_code);
         {
             std::lock_guard<std::mutex> lk(obj->mtx);
-            obj->exit_code   = ctx.eax;
+            obj->exit_code   = exit_code;
             obj->thread_done = true;
         }
         obj->cv.notify_all();
     });
 
     return h;
+}
+
+uint32_t KernelState::resume_guest_thread(uint32_t handle) {
+    auto obj = get_object(handle);
+    if (!obj || obj->kind != HandleKind::Thread) return 0;
+    uint32_t prev = 0;
+    {
+        std::lock_guard<std::mutex> lk(obj->mtx);
+        if (obj->suspended) {
+            prev = 1;
+            obj->suspended = false;
+        }
+    }
+    obj->cv.notify_all();
+    return prev;
 }
 
 uint32_t KernelState::tls_alloc() {

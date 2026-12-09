@@ -454,4 +454,16 @@ inline uint16_t op_bsr16(uint16_t src, uint16_t prev_dst, uint8_t& zf) {
     return static_cast<uint16_t>(15u - static_cast<unsigned>(std::countl_zero(src)));
 }
 
+inline uint64_t read_scaled_rdtsc() {
+#if defined(__aarch64__)
+    uint64_t cnt = 0;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(cnt));
+    return cnt * 100ULL;
+#elif defined(__x86_64__) || defined(__i386__)
+    return __builtin_ia32_rdtsc();
+#else
+    return 0;
+#endif
+}
+
 } // namespace dfd::rt

@@ -27,6 +27,9 @@ struct ImportDescriptor {
 // Assinatura de callback de fallback (ex.: Unicorn Engine na Fase 3/5)
 using FallbackHandler = bool (*)(X86Context& ctx, uint8_t* base, uint32_t target_va);
 
+// Assinatura de dispatcher COM/vtable sintetico (faixa 0x7E000000..0x7EFFFFFF)
+using ComDispatchHandler = bool (*)(X86Context& ctx, uint8_t* base, uint32_t target_va);
+
 // Assinatura de callback de trap (instrucao nao suportada)
 using TrapHandler = void (*)(X86Context& ctx, uint32_t eip, const char* text);
 
@@ -109,6 +112,7 @@ public:
     void handle_trap(X86Context& ctx, uint32_t eip, const char* text);
 
     void set_fallback_handler(FallbackHandler fn) { fallback_handler_ = fn; }
+    void set_com_dispatch_handler(ComDispatchHandler fn) { com_dispatch_handler_ = fn; }
     void set_trap_handler(TrapHandler fn) { trap_handler_ = fn; }
 
     // Estatisticas de diagnostico
@@ -140,6 +144,7 @@ private:
     std::unordered_map<uint32_t, uint32_t> iat_va_to_import_id_;
 
     FallbackHandler fallback_handler_ = nullptr;
+    ComDispatchHandler com_dispatch_handler_ = nullptr;
     TrapHandler trap_handler_ = nullptr;
 
     uint64_t trap_count_ = 0;
@@ -166,4 +171,15 @@ extern "C" {
 DFD_PRESERVE_ALL void x86_icall(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t target);
 DFD_PRESERVE_ALL void x86_kernel(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t id);
 void x86_trap(dfd::rt::X86Context& ctx, uint32_t eip, const char* text);
+}
+
+// Fast-path inline de ICALL com cache L1 de 256 entradas por thread (evita chamada ao Runtime em >98% dos vtables)
+__attribute__((always_inline)) inline void x86_icall_fast(dfd::rt::X86Context& ctx, uint8_t* base, uint32_t target) {
+    const uint32_t slot = (target ^ (target >> 9)) & 0xFFu;
+    const auto& entry = ctx.icall_cache[slot];
+    if (__builtin_expect(entry.va == target && entry.fn != nullptr, 1)) {
+        entry.fn(ctx, base);
+        return;
+    }
+    x86_icall(ctx, base, target);
 }

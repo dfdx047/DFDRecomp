@@ -189,6 +189,11 @@ void k32_Sleep(X86Context& ctx, uint8_t* base) {
 }
 void k32_SleepEx(X86Context& ctx, uint8_t* base) {
     const uint32_t ms = stdcall_arg(ctx, base, 0);
+    static thread_local int cnt = 0;
+    if (++cnt == 1) {
+        std::fprintf(stderr, "[DFD-SLEEPEX] tid=%u ms=%u EIP=0x%08X\n",
+                     KernelState::current_thread_id(), ms, ctx.eip_atual);
+    }
     if (ms == 0) std::this_thread::yield();
     else std::this_thread::sleep_for(std::chrono::milliseconds(ms));
     stdcall_ret(ctx, base, 0u, 2);
@@ -233,6 +238,21 @@ void k32_ReleaseSemaphore(X86Context& ctx, uint8_t* base) {
 void k32_WaitForSingleObject(X86Context& ctx, uint8_t* base) {
     const uint32_t h = stdcall_arg(ctx, base, 0);
     const uint32_t ms = stdcall_arg(ctx, base, 1);
+    if (ms == 0xFFFFFFFFu) {
+        uint32_t r = KernelState::instance().wait_for_single(h, 4000u);
+        if (r == 0x00000102u) {
+            std::fprintf(stderr, "[DFD-WAIT-4S] tid=%u h=0x%X EIP=0x%08X stack:",
+                         KernelState::current_thread_id(), h, ctx.eip_atual);
+            for (uint32_t off = 0; off < 0xC0u; off += 4u) {
+                uint32_t v = mem_r32(base, ctx.esp + off);
+                if (v >= 0x00401000u && v < 0x010CC000u) std::fprintf(stderr, " 0x%08X", v);
+            }
+            std::fprintf(stderr, "\n");
+            r = KernelState::instance().wait_for_single(h, ms);
+        }
+        stdcall_ret(ctx, base, r, 2);
+        return;
+    }
     stdcall_ret(ctx, base, KernelState::instance().wait_for_single(h, ms), 2);
 }
 void k32_WaitForMultipleObjects(X86Context& ctx, uint8_t* base) {
@@ -271,7 +291,20 @@ void k32_InitializeCriticalSectionAndSpinCount(X86Context& ctx, uint8_t* base) {
     stdcall_ret(ctx, base, 1u, 2);
 }
 void k32_EnterCriticalSection(X86Context& ctx, uint8_t* base) {
-    get_or_create_cs(stdcall_arg(ctx, base, 0)).lock();
+    const uint32_t cs_va = stdcall_arg(ctx, base, 0);
+    auto& mtx = get_or_create_cs(cs_va);
+    if (!mtx.try_lock()) {
+        auto t0 = std::chrono::steady_clock::now();
+        bool logged = false;
+        while (!mtx.try_lock()) {
+            if (!logged && std::chrono::steady_clock::now() - t0 > std::chrono::seconds(3)) {
+                logged = true;
+                std::fprintf(stderr, "[DFD-CS-DEADLOCK] tid=%u cs=0x%08X EIP=0x%08X\n",
+                             KernelState::current_thread_id(), cs_va, ctx.eip_atual);
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    }
     stdcall_ret(ctx, base, 0u, 1);
 }
 void k32_TryEnterCriticalSection(X86Context& ctx, uint8_t* base) {
@@ -320,6 +353,9 @@ uint32_t open_guest_file_common(const std::string& win_path, uint32_t access, ui
 
 #if !defined(_WIN32)
     int fd = ::open(host_path.c_str(), flags, 0644);
+    if (fd < 0 && errno == EISDIR) {
+        fd = ::open(host_path.c_str(), O_RDONLY);
+    }
     if (fd < 0) {
         KernelState::set_last_error(2u); // ERROR_FILE_NOT_FOUND
         return kInvalidHandle;
@@ -353,17 +389,43 @@ void k32_ReadFile(X86Context& ctx, uint8_t* base) {
     const uint32_t buf_va  = stdcall_arg(ctx, base, 1);
     const uint32_t nbytes  = stdcall_arg(ctx, base, 2);
     const uint32_t read_p  = stdcall_arg(ctx, base, 3);
+    const uint32_t ov_va   = stdcall_arg(ctx, base, 4);
     auto obj = KernelState::instance().get_object(h);
     if (!obj || obj->kind != HandleKind::File || obj->fd < 0) {
         stdcall_ret(ctx, base, 0u, 5);
         return;
     }
 #if !defined(_WIN32)
-    ssize_t r = ::read(obj->fd, base + buf_va, nbytes);
-    if (r < 0) { stdcall_ret(ctx, base, 0u, 5); return; }
+    ssize_t r = 0;
+    if (ov_va) {
+        const uint64_t off_lo = mem_r32(base, ov_va + 8u);
+        const uint64_t off_hi = mem_r32(base, ov_va + 12u);
+        const off_t off = static_cast<off_t>((off_hi << 32) | off_lo);
+        r = ::pread(obj->fd, base + buf_va, nbytes, off);
+        if (r < 0) { stdcall_ret(ctx, base, 0u, 5); return; }
+        mem_w32(base, ov_va + 0u, 0u);
+        mem_w32(base, ov_va + 4u, static_cast<uint32_t>(r));
+        const uint32_t hev = mem_r32(base, ov_va + 16u);
+        if (hev) KernelState::instance().set_event(hev);
+    } else {
+        r = ::read(obj->fd, base + buf_va, nbytes);
+        if (r < 0) { stdcall_ret(ctx, base, 0u, 5); return; }
+    }
     if (read_p) mem_w32(base, read_p, static_cast<uint32_t>(r));
+    static std::atomic<uint32_t> g_rf_cnt{0};
+    uint32_t rc = g_rf_cnt.fetch_add(1, std::memory_order_relaxed);
+    if (rc >= 8 && rc < 45) {
+        uint32_t d0 = (r >= 4) ? mem_r32(base, buf_va) : 0;
+        uint32_t d1 = (r >= 8) ? mem_r32(base, buf_va + 4u) : 0;
+        long long pos = ov_va ? static_cast<long long>((static_cast<uint64_t>(mem_r32(base, ov_va + 12u)) << 32) | mem_r32(base, ov_va + 8u))
+                              : static_cast<long long>(::lseek(obj->fd, 0, SEEK_CUR) - r);
+        std::fprintf(stderr, "[DFD-READ #%u] tid=%u file=\"%s\" ov=0x%X off=%lld nbytes=%u -> r=%zd head=%08X %08X eip=0x%08X\n",
+                     rc, KernelState::current_thread_id(), obj->file_path.filename().c_str(), ov_va, pos, nbytes, r, d0, d1, ctx.eip_atual);
+    }
+    KernelState::set_last_error(0u);
     stdcall_ret(ctx, base, 1u, 5);
 #else
+    (void)ov_va;
     stdcall_ret(ctx, base, 0u, 5);
 #endif
 }
@@ -372,6 +434,7 @@ void k32_WriteFile(X86Context& ctx, uint8_t* base) {
     const uint32_t buf_va  = stdcall_arg(ctx, base, 1);
     const uint32_t nbytes  = stdcall_arg(ctx, base, 2);
     const uint32_t writ_p  = stdcall_arg(ctx, base, 3);
+    const uint32_t ov_va   = stdcall_arg(ctx, base, 4);
     if (h == kStdOutputHandle || h == kStdErrorHandle) {
         FILE* out = (h == kStdOutputHandle) ? stdout : stderr;
         const size_t w = std::fwrite(base + buf_va, 1, nbytes, out);
@@ -386,11 +449,26 @@ void k32_WriteFile(X86Context& ctx, uint8_t* base) {
         return;
     }
 #if !defined(_WIN32)
-    ssize_t w = ::write(obj->fd, base + buf_va, nbytes);
-    if (w < 0) { stdcall_ret(ctx, base, 0u, 5); return; }
+    ssize_t w = 0;
+    if (ov_va) {
+        const uint64_t off_lo = mem_r32(base, ov_va + 8u);
+        const uint64_t off_hi = mem_r32(base, ov_va + 12u);
+        const off_t off = static_cast<off_t>((off_hi << 32) | off_lo);
+        w = ::pwrite(obj->fd, base + buf_va, nbytes, off);
+        if (w < 0) { stdcall_ret(ctx, base, 0u, 5); return; }
+        mem_w32(base, ov_va + 0u, 0u);
+        mem_w32(base, ov_va + 4u, static_cast<uint32_t>(w));
+        const uint32_t hev = mem_r32(base, ov_va + 16u);
+        if (hev) KernelState::instance().set_event(hev);
+    } else {
+        w = ::write(obj->fd, base + buf_va, nbytes);
+        if (w < 0) { stdcall_ret(ctx, base, 0u, 5); return; }
+    }
     if (writ_p) mem_w32(base, writ_p, static_cast<uint32_t>(w));
+    KernelState::set_last_error(0u);
     stdcall_ret(ctx, base, 1u, 5);
 #else
+    (void)ov_va;
     stdcall_ret(ctx, base, 0u, 5);
 #endif
 }

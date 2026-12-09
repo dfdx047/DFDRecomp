@@ -26,6 +26,16 @@ struct X87State {
     uint8_t  top = 0;         // Indice do topo da pilha (0..7)
 };
 
+struct X86Context;
+using GuestFunc = void (*)(X86Context& ctx, uint8_t* base);
+
+// Entrada do cache L1 inline de ICALL por thread (256 slots, inspirado no JC2)
+struct IcallCacheEntry {
+    uint32_t  va = 0;
+    uint32_t  pad = 0;
+    GuestFunc fn = nullptr;
+};
+
 // Contexto completo da CPU x86 32-bit compartilhado entre codigo recompilado e runtime/fallback Unicorn.
 // Todas as funcoes recompiladas recebem:
 //   extern "C" void __imp__sub_XXXXXXXX(X86Context& ctx, uint8_t* base);
@@ -61,8 +71,9 @@ struct alignas(16) X86Context {
     // Registradores SSE/SSE2 (8 registradores de 128 bits em x86 32-bit)
     XmmReg xmm[8]{};
     uint32_t mxcsr = 0x1F80; // Valor padrao MXCSR (excecoes mascaradas, round-to-nearest)
-};
 
-using GuestFunc = void (*)(X86Context& ctx, uint8_t* base);
+    // Cache L1 inline per-thread de alvos indiretos (vtables/ICALL/thunks IAT)
+    IcallCacheEntry icall_cache[256]{};
+};
 
 } // namespace dfd::rt

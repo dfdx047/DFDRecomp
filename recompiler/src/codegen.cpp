@@ -481,8 +481,9 @@ std::string CodeGenerator::generate_single_function_cpp(
     std::unordered_map<uint32_t, uint8_t> live_out_flags;
     if (enable_flag_liveness && !sites.empty()) {
         std::unordered_map<uint32_t, std::vector<uint32_t>> succs;
-        std::unordered_map<uint32_t, bool> exits_func;
+        std::unordered_map<uint32_t, uint8_t> exit_live_mask;
         std::unordered_map<uint32_t, uint8_t> use_map, def_map, live_in;
+        const uint8_t ret_exit_mask = abi_dead_flags ? kF_DF : kF_ALL;
 
         for (const auto& [va, ds] : sites) {
             uint8_t u = 0, d = 0;
@@ -507,42 +508,41 @@ std::string CodeGenerator::generate_single_function_cpp(
                 if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&ds.insn, &ds.ops[0], va, &t64))) {
                     const uint32_t t = static_cast<uint32_t>(t64);
                     if (sites.contains(t)) sc.push_back(t);
-                    else exits_func[va] = true;
+                    else exit_live_mask[va] |= kF_ALL;
                 }
                 if (sites.contains(next_pc)) sc.push_back(next_pc);
-                else exits_func[va] = true;
+                else exit_live_mask[va] |= kF_ALL;
             } else if (m == ZYDIS_MNEMONIC_JMP) {
                 if (ds.insn.operand_count_visible >= 1 && ds.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
                     ZyanU64 t64 = 0;
                     if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&ds.insn, &ds.ops[0], va, &t64))) {
                         const uint32_t t = static_cast<uint32_t>(t64);
                         if (sites.contains(t)) sc.push_back(t);
-                        else exits_func[va] = true;
+                        else exit_live_mask[va] |= kF_ALL;
                     }
                 } else if (auto jtit = jt_by_branch_va_.find(va); jtit != jt_by_branch_va_.end()) {
                     for (uint32_t t : jtit->second->targets) {
                         if (sites.contains(t)) sc.push_back(t);
                     }
-                    exits_func[va] = true; // default -> x86_icall
+                    exit_live_mask[va] |= kF_ALL; // default -> x86_icall
                 } else {
-                    exits_func[va] = true;
+                    exit_live_mask[va] |= kF_ALL;
                 }
             } else if (m == ZYDIS_MNEMONIC_RET || m == ZYDIS_MNEMONIC_UD2 || m == ZYDIS_MNEMONIC_HLT ||
                        m == ZYDIS_MNEMONIC_IRET || m == ZYDIS_MNEMONIC_IRETD) {
-                exits_func[va] = true;
+                exit_live_mask[va] |= ret_exit_mask;
             } else {
                 if (sites.contains(next_pc)) sc.push_back(next_pc);
-                else exits_func[va] = true;
+                else exit_live_mask[va] |= kF_ALL; // fallthrough para chunk/split externo: flags DEVEM permanecer vivas!
             }
         }
 
         bool changed = true;
-        const uint8_t exit_mask = abi_dead_flags ? kF_DF : kF_ALL;
         for (int iter = 0; iter < 64 && changed; ++iter) {
             changed = false;
             for (auto it = sites.rbegin(); it != sites.rend(); ++it) {
                 const uint32_t va = it->first;
-                uint8_t out_f = exits_func[va] ? exit_mask : static_cast<uint8_t>(kF_None);
+                uint8_t out_f = exit_live_mask[va];
                 for (uint32_t s : succs[va]) out_f |= live_in[s];
                 const uint8_t in_f = static_cast<uint8_t>(use_map[va] | (out_f & ~def_map[va]));
                 if (out_f != live_out_flags[va] || in_f != live_in[va]) {
@@ -554,12 +554,24 @@ std::string CodeGenerator::generate_single_function_cpp(
         }
     }
 
-    // Garante que todo fallthrough nao-adjacente tenha seu label declarado antes da emissao
+    // Garante que todo fallthrough nao-adjacente e todo destino interno de branch tenha label declarado
     for (auto it = sites.begin(); it != sites.end(); ++it) {
-        const uint32_t next_pc = it->first + it->second.insn.length;
+        const auto& ds = it->second;
+        const uint32_t pc = it->first;
+        const uint32_t next_pc = pc + ds.insn.length;
         auto next_it = std::next(it);
         if (sites.contains(next_pc) && (next_it == sites.end() || next_it->first != next_pc)) {
             label_vas.insert(next_pc);
+        }
+        if ((ds.insn.meta.category == ZYDIS_CATEGORY_COND_BR || ds.insn.mnemonic == ZYDIS_MNEMONIC_JMP) &&
+            ds.insn.operand_count_visible >= 1 && ds.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            ZyanU64 t64 = 0;
+            if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&ds.insn, &ds.ops[0], pc, &t64))) {
+                const uint32_t t = static_cast<uint32_t>(t64);
+                if (sites.contains(t)) {
+                    label_vas.insert(t);
+                }
+            }
         }
     }
 
@@ -1216,7 +1228,7 @@ std::string CodeGenerator::generate_single_function_cpp(
                           << "; DFD_FLUSH_CTX(); " << func_symbol(target) << "(ctx, base); DFD_RELOAD_CTX();\n";
                     } else {
                         o << "    DFD_PUSH32(" << hex32(next_pc) << "); ctx.eip_atual = " << hex32(pc)
-                          << "; DFD_FLUSH_CTX(); x86_icall(ctx, base, " << hex32(target) << "); DFD_RELOAD_CTX();\n";
+                          << "; DFD_FLUSH_CTX(); x86_icall_fast(ctx, base, " << hex32(target) << "); DFD_RELOAD_CTX();\n";
                     }
                     handled = true;
                 }
@@ -1234,7 +1246,7 @@ std::string CodeGenerator::generate_single_function_cpp(
                 if (!tgt.empty()) {
                     o << "    { uint32_t target = " << tgt << "; DFD_PUSH32(" << hex32(next_pc)
                       << "); ctx.eip_atual = " << hex32(pc)
-                      << "; DFD_FLUSH_CTX(); x86_icall(ctx, base, target); DFD_RELOAD_CTX(); }\n";
+                      << "; DFD_FLUSH_CTX(); x86_icall_fast(ctx, base, target); DFD_RELOAD_CTX(); }\n";
                     handled = true;
                 }
             }
@@ -1281,7 +1293,7 @@ std::string CodeGenerator::generate_single_function_cpp(
                         o << "ctx.eip_atual = " << hex32(pc) << "; DFD_FLUSH_CTX(); "
                           << func_symbol(target) << "(ctx, base); return;";
                     } else {
-                        o << "ctx.eip_atual = " << hex32(pc) << "; DFD_FLUSH_CTX(); x86_icall(ctx, base, "
+                        o << "ctx.eip_atual = " << hex32(pc) << "; DFD_FLUSH_CTX(); x86_icall_fast(ctx, base, "
                           << hex32(target) << "); return;";
                     }
                     o << " }\n";
@@ -1302,7 +1314,7 @@ std::string CodeGenerator::generate_single_function_cpp(
                         o << "    ctx.eip_atual = " << hex32(pc) << "; DFD_FLUSH_CTX(); "
                           << func_symbol(target) << "(ctx, base); return;\n";
                     } else {
-                        o << "    ctx.eip_atual = " << hex32(pc) << "; DFD_FLUSH_CTX(); x86_icall(ctx, base, "
+                        o << "    ctx.eip_atual = " << hex32(pc) << "; DFD_FLUSH_CTX(); x86_icall_fast(ctx, base, "
                           << hex32(target) << "); return;\n";
                     }
                     handled = true;
@@ -1327,7 +1339,7 @@ std::string CodeGenerator::generate_single_function_cpp(
                         }
                     }
                     o << "        default: { uint32_t target = " << tgt << "; ctx.eip_atual = " << hex32(pc)
-                      << "; DFD_FLUSH_CTX(); x86_icall(ctx, base, target); return; }\n";
+                      << "; DFD_FLUSH_CTX(); x86_icall_fast(ctx, base, target); return; }\n";
                     o << "    }\n";
                     handled = true;
                 }
@@ -1335,7 +1347,7 @@ std::string CodeGenerator::generate_single_function_cpp(
                 std::string tgt = op_read_expr(op0, 32);
                 if (!tgt.empty()) {
                     o << "    { uint32_t target = " << tgt << "; ctx.eip_atual = " << hex32(pc)
-                      << "; DFD_FLUSH_CTX(); x86_icall(ctx, base, target); return; }\n";
+                      << "; DFD_FLUSH_CTX(); x86_icall_fast(ctx, base, target); return; }\n";
                     handled = true;
                 }
             }

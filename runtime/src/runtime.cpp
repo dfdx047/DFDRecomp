@@ -104,14 +104,30 @@ void Runtime::patch_iat_thunks(uint8_t* base) {
 }
 
 void Runtime::dispatch_icall(X86Context& ctx, uint8_t* base, uint32_t target_va) {
+    const uint32_t slot = (target_va ^ (target_va >> 9)) & 0xFFu;
+
+    // Caminho rapido O(1) para thunks COM sinteticos (0x7E000000..0x7EFFFFFF, ex.: D3D9/Steam/FMOD)
+    if ((target_va & 0xFF000000u) == 0x7E000000u && com_dispatch_handler_) {
+        if (com_dispatch_handler_(ctx, base, target_va)) {
+            return;
+        }
+    }
+
     // Caminho rapido O(1) para thunks sinteticos da IAT (ex.: mov esi, [IAT]; call esi)
     if ((target_va & 0xFF000000u) == 0x7F000000u) {
         const uint32_t imp_id = (target_va - 0x7F000000u) >> 2;
+        if (imp_id < import_resolved_.size() && import_resolved_[imp_id] != nullptr) {
+            KernelApiFn fn = import_resolved_[imp_id];
+            ctx.icall_cache[slot] = {target_va, 0, fn};
+            fn(ctx, base);
+            return;
+        }
         dispatch_kernel(ctx, base, imp_id);
         return;
     }
 
     if (GuestFunc fn = lookup_function(target_va)) {
+        ctx.icall_cache[slot] = {target_va, 0, fn};
         fn(ctx, base);
         return;
     }

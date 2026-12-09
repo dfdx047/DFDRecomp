@@ -50,9 +50,14 @@ bool GuestMemory::reserve_4gb(std::string& erro_msg) {
     base_ = static_cast<uint8_t*>(ptr);
     reserved_size_ = kFourGiB;
 #else
-    // Reserva 4 GB sem consumir RAM fisica ate que as paginas sejam efetivamente tocadas/commitadas
-    void* ptr = mmap(nullptr, static_cast<size_t>(kFourGiB), PROT_NONE,
+    // Reserva 4 GB sem consumir RAM fisica ate que as paginas sejam efetivamente tocadas/commitadas.
+    // Tenta hint alinhado a potencia de 2 (0x2000000000, como no JC2) para melhor localidade/TLB.
+    void* ptr = mmap(reinterpret_cast<void*>(0x2000000000ULL), static_cast<size_t>(kFourGiB), PROT_NONE,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (ptr == MAP_FAILED) {
+        ptr = mmap(nullptr, static_cast<size_t>(kFourGiB), PROT_NONE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    }
     if (ptr == MAP_FAILED) {
         erro_msg = "Falha em mmap ao reservar 4 GB de espaco virtual para memoria guest.";
         return false;
