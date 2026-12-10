@@ -32,6 +32,7 @@ struct RecentInsn {
     ZydisRegister mem_index = ZYDIS_REGISTER_NONE;
     uint8_t mem_scale = 0;
     uint16_t mem_size_bits = 0;
+    uint32_t mem_abs = 0;   // x64: endereco absoluto de [rip+disp] (lea/mov), 0 se nao for RIP-relative
 };
 
 namespace {
@@ -58,6 +59,24 @@ ZydisRegister normalize_gpr32(ZydisRegister reg) {
         default:
             return reg;
     }
+}
+
+// Endereco de um operando de memoria direto: [disp32] no x86 ou [rip+disp] no x64.
+bool direct_mem_va(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand& op, uint32_t pc,
+                   uint32_t& out_va) {
+    if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || op.mem.index != ZYDIS_REGISTER_NONE) return false;
+    if (op.mem.base == ZYDIS_REGISTER_NONE && op.mem.disp.size > 0) {
+        out_va = static_cast<uint32_t>(op.mem.disp.value);
+        return true;
+    }
+    if (op.mem.base == ZYDIS_REGISTER_RIP) {
+        ZyanU64 abs = 0;
+        if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&insn, &op, pc, &abs))) {
+            out_va = static_cast<uint32_t>(abs);
+            return true;
+        }
+    }
+    return false;
 }
 
 bool is_x87_transcendental(ZydisMnemonic m) {
@@ -597,6 +616,9 @@ bool Analyzer::try_detect_jump_table(
     if (!config_.analysis.scan_jump_tables) return false;
     if (insn.operand_count_visible < 1) return false;
     const auto& op0 = operands[0];
+    if (pe_.is_pe32_plus() && op0.type == ZYDIS_OPERAND_TYPE_REGISTER) {
+        return try_detect_jump_table_x64(func_va, branch_va, static_cast<uint32_t>(op0.reg.value), recent, out_jt);
+    }
     if (op0.type != ZYDIS_OPERAND_TYPE_MEMORY) return false;
 
     // Padrao classico x86 MSVC: jmp dword ptr [reg*4 + disp32]
@@ -707,6 +729,108 @@ bool Analyzer::try_detect_jump_table(
     out_jt.from_toml      = false;
     out_jt.bound_proven   = (proven_count > 0);
     out_jt.targets        = std::move(targets);
+    return true;
+}
+
+// Switch do x64 (MSVC e clang): a tabela guarda deslocamentos de 32 bits relativos a uma base carregada por
+// lea base, [rip+X] (X = a propria tabela no clang, __ImageBase no MSVC):
+//   lea B, [rip+X] ; mov(sxd) R, [B + idx*4 + disp] ; add R, B ; jmp R   =>   alvo = X + (int32)[X + disp + i*4]
+bool Analyzer::try_detect_jump_table_x64(uint32_t func_va, uint32_t branch_va, uint32_t jmp_reg,
+                                         const std::vector<RecentInsn>& recent, DetectedJumpTable& out_jt) {
+    auto big = [](ZydisRegister r) {
+        return r == ZYDIS_REGISTER_NONE ? r : ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, r);
+    };
+    const ZydisRegister target_reg = big(static_cast<ZydisRegister>(jmp_reg));
+    ZydisRegister base_reg = ZYDIS_REGISTER_NONE;
+    ZydisRegister idx_reg = ZYDIS_REGISTER_NONE;
+    uint32_t table_disp = 0;
+    uint32_t base_va = 0;
+    uint32_t proven_count = 0;
+    int state = 0;
+    for (auto it = recent.rbegin(); it != recent.rend(); ++it) {
+        const auto& r = *it;
+        if (r.va == branch_va) continue;  // o proprio jmp ja esta no historico
+        const ZydisRegister dst = big(r.dst_reg);
+        if (state == 0) {
+            if (r.mnemonic == ZYDIS_MNEMONIC_ADD && dst == target_reg && r.src_reg != ZYDIS_REGISTER_NONE) {
+                base_reg = big(r.src_reg);
+                state = 1;
+            } else if (dst == target_reg) {
+                return false;  // o registrador do salto veio de outra coisa
+            }
+        } else if (state == 1) {
+            if ((r.mnemonic == ZYDIS_MNEMONIC_MOVSXD || r.mnemonic == ZYDIS_MNEMONIC_MOV) && dst == target_reg &&
+                r.has_mem && r.mem_scale == 4 && big(r.mem_base) == base_reg && r.mem_index != ZYDIS_REGISTER_NONE) {
+                idx_reg = big(r.mem_index);
+                table_disp = r.mem_disp;
+                state = 2;
+            } else if (dst == target_reg || dst == base_reg) {
+                return false;
+            }
+        } else if (state == 2) {
+            if (r.mnemonic == ZYDIS_MNEMONIC_LEA && dst == base_reg && r.mem_abs != 0) {
+                base_va = r.mem_abs;
+                state = 3;
+            } else if (dst == base_reg) {
+                return false;
+            } else if (r.mnemonic == ZYDIS_MNEMONIC_MOV && dst == idx_reg && r.src_reg != ZYDIS_REGISTER_NONE) {
+                idx_reg = big(r.src_reg);
+            }
+        } else {
+            if (r.mnemonic == ZYDIS_MNEMONIC_CMP && r.has_imm && dst == idx_reg &&
+                r.imm < config_.analysis.max_jump_table_entries) {
+                proven_count = r.imm + 1;  // cmp idx, N ; ja default -> casos 0..N
+                break;
+            }
+            if (r.mnemonic == ZYDIS_MNEMONIC_AND && r.has_imm && dst == idx_reg && r.imm != 0 &&
+                ((r.imm + 1) & r.imm) == 0 && r.imm < config_.analysis.max_jump_table_entries) {
+                proven_count = r.imm + 1;  // and idx, 2^k-1 -> casos 0..2^k-1
+                break;
+            }
+            if (r.mnemonic == ZYDIS_MNEMONIC_MOV && dst == idx_reg && r.src_reg != ZYDIS_REGISTER_NONE) {
+                idx_reg = big(r.src_reg);
+            } else if (dst == idx_reg && r.mnemonic != ZYDIS_MNEMONIC_MOVSXD && r.mnemonic != ZYDIS_MNEMONIC_MOVZX) {
+                break;  // o indice foi recalculado: sem limite provado
+            }
+        }
+    }
+    if (state < 3) return false;
+
+    const uint32_t table_va = base_va + table_disp;
+    if (!pe_.is_va_in_image(table_va)) return false;
+    const uint32_t max_scan = proven_count > 0 ? std::min(proven_count, config_.analysis.max_jump_table_entries)
+                                               : config_.analysis.max_jump_table_entries;
+    auto* dec = static_cast<ZydisDecoder*>(decoder_);
+    std::vector<uint32_t> targets;
+    for (uint32_t i = 0; i < max_scan; ++i) {
+        const uint32_t slot_va = table_va + i * 4;
+        uint32_t raw = 0;
+        if (!pe_.read_u32(slot_va, raw)) break;
+        const uint32_t target_va = base_va + raw;  // soma modular = base + (int32)raw
+        if (!pe_.is_va_in_executable_section(target_va)) break;
+        if (proven_count == 0) {
+            const int64_t diff = static_cast<int64_t>(target_va) - static_cast<int64_t>(branch_va);
+            if (diff < -0x20000 || diff > 0x40000) break;
+        }
+        auto slice = pe_.slice_at_va(target_va, 15);
+        ZydisDecodedInstruction tmp_insn{};
+        ZydisDecodedOperand tmp_ops[ZYDIS_MAX_OPERAND_COUNT]{};
+        if (slice.empty() ||
+            !ZYAN_SUCCESS(ZydisDecoderDecodeFull(dec, slice.data(), slice.size(), &tmp_insn, tmp_ops))) {
+            break;
+        }
+        targets.push_back(target_va);
+        jump_table_slot_vas_.insert(slot_va);
+    }
+    if (targets.empty()) return false;
+
+    out_jt = DetectedJumpTable{};
+    out_jt.branch_va    = branch_va;
+    out_jt.func_va      = func_va;
+    out_jt.table_va     = table_va;
+    out_jt.from_toml    = false;
+    out_jt.bound_proven = proven_count > 0;
+    out_jt.targets      = std::move(targets);
     return true;
 }
 
@@ -844,6 +968,12 @@ void Analyzer::explore_function(uint32_t entry_va) {
                         if (ops[1].mem.disp.size > 0) {
                             ri.mem_disp = static_cast<uint32_t>(ops[1].mem.disp.value);
                         }
+                        if (ops[1].mem.base == ZYDIS_REGISTER_RIP) {
+                            ZyanU64 abs = 0;
+                            if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&insn, &ops[1], pc, &abs))) {
+                                ri.mem_abs = static_cast<uint32_t>(abs);
+                            }
+                        }
                     }
                 }
                 if (recent.size() >= 16) recent.erase(recent.begin());
@@ -863,11 +993,7 @@ void Analyzer::explore_function(uint32_t entry_va) {
                             add_seed(target, kOriginDirectCall);
                         }
                     }
-                } else if (op0.type == ZYDIS_OPERAND_TYPE_MEMORY &&
-                           op0.mem.base == ZYDIS_REGISTER_NONE &&
-                           op0.mem.index == ZYDIS_REGISTER_NONE &&
-                           op0.mem.disp.size > 0) {
-                    const uint32_t mem_va = static_cast<uint32_t>(op0.mem.disp.value);
+                } else if (uint32_t mem_va = 0; direct_mem_va(insn, op0, pc, mem_va)) {
                     if (pe_.find_import_by_iat_va(mem_va) != nullptr) {
                         ++fn.import_call_count;
                     } else {
@@ -926,11 +1052,7 @@ void Analyzer::explore_function(uint32_t entry_va) {
                             }
                         }
                     }
-                } else if (op0.type == ZYDIS_OPERAND_TYPE_MEMORY &&
-                           op0.mem.base == ZYDIS_REGISTER_NONE &&
-                           op0.mem.index == ZYDIS_REGISTER_NONE &&
-                           op0.mem.disp.size > 0) {
-                    const uint32_t mem_va = static_cast<uint32_t>(op0.mem.disp.value);
+                } else if (uint32_t mem_va = 0; direct_mem_va(insn, op0, pc, mem_va)) {
                     if (const auto* imp = pe_.find_import_by_iat_va(mem_va)) {
                         ++fn.import_call_count;
                         if (pc == entry_va) {
@@ -987,7 +1109,11 @@ AnalysisResult Analyzer::run() {
     const auto t0 = std::chrono::steady_clock::now();
 
     ZydisDecoder dec{};
-    ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+    if (pe_.is_pe32_plus()) {
+        ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    } else {
+        ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+    }
     ZydisFormatter fmt{};
     ZydisFormatterInit(&fmt, ZYDIS_FORMATTER_STYLE_INTEL);
     decoder_   = &dec;

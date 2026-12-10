@@ -107,6 +107,15 @@ int main(int argc, char** argv) {
         std::cerr << "[ERRO] " << erro << "\n";
         return 1;
     }
+    if (pe.is_pe32_plus()) {
+        std::cout << "[DFDRecomp] PE32+ x64: ImageBase preferida 0x" << std::hex << pe.preferred_image_base64()
+                  << ", analisada rebaseada em 0x" << pe.image_base() << std::dec
+                  << " (so analise; o codegen x64 ainda nao existe, ver docs/x64.md)\n";
+        if (!emit_dir.empty()) {
+            std::cerr << "[ERRO] --emit ainda nao suporta PE32+ x64: use so --report/--json por enquanto.\n";
+            return 1;
+        }
+    }
 
     // Consulta automatica na base unificada Box64 + FEX + DFDRecomp (databases/game_profiles.toml)
     if (profile_db_path.empty() && std::filesystem::exists("databases/game_profiles.toml")) {

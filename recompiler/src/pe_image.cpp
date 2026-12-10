@@ -13,6 +13,8 @@ constexpr uint16_t kDosMagic          = 0x5A4D;     // "MZ"
 constexpr uint32_t kPeSignature       = 0x00004550; // "PE\0\0"
 constexpr uint16_t kMachineI386       = 0x014C;
 constexpr uint16_t kOptionalMagicPe32 = 0x010B;
+constexpr uint16_t kMachineAmd64      = 0x8664;
+constexpr uint16_t kOptionalMagicPe32Plus = 0x020B;
 
 constexpr size_t kDirExport     = 0;
 constexpr size_t kDirImport     = 1;
@@ -22,12 +24,17 @@ constexpr size_t kDirTls        = 9;
 constexpr size_t kDirLoadConfig = 10;
 
 constexpr uint8_t kRelocHighLow = 3; // IMAGE_REL_BASED_HIGHLOW (x86 32-bit)
+constexpr uint8_t kRelocDir64   = 10; // IMAGE_REL_BASED_DIR64 (x64)
 
 } // namespace
 
 uint16_t PeImage::raw_u16(size_t off) const {
     return static_cast<uint16_t>(raw_[off]) |
            (static_cast<uint16_t>(raw_[off + 1]) << 8);
+}
+
+uint64_t PeImage::raw_u64(size_t off) const {
+    return static_cast<uint64_t>(raw_u32(off)) | (static_cast<uint64_t>(raw_u32(off + 4)) << 32);
 }
 
 uint32_t PeImage::raw_u32(size_t off) const {
@@ -113,10 +120,10 @@ bool PeImage::parse_headers(std::string& erro_msg) {
     const uint16_t opt_hdr_size   = raw_u16(coff_off + 16);
     file_characteristics_ = raw_u16(coff_off + 18);
 
-    if (machine_ != kMachineI386) {
+    if (machine_ != kMachineI386 && machine_ != kMachineAmd64) {
         std::ostringstream oss;
         oss << "Arquitetura nao suportada: 0x" << std::hex << machine_
-            << " (DFDRecomp suporta apenas PE32 x86 i386 / 0x014C).";
+            << " (DFDRecomp suporta PE32 x86 i386 / 0x014C e PE32+ x64 / 0x8664).";
         erro_msg = oss.str();
         return false;
     }
@@ -128,23 +135,41 @@ bool PeImage::parse_headers(std::string& erro_msg) {
     }
 
     const uint16_t opt_magic = raw_u16(opt_off);
-    if (opt_magic != kOptionalMagicPe32) {
+    const uint16_t want_magic = machine_ == kMachineAmd64 ? kOptionalMagicPe32Plus : kOptionalMagicPe32;
+    if (opt_magic != want_magic) {
         std::ostringstream oss;
-        oss << "Formato Optional Header invalido: 0x" << std::hex << opt_magic
-            << " (esperado PE32 0x010B).";
+        oss << "Formato Optional Header invalido: 0x" << std::hex << opt_magic << " (esperado 0x" << want_magic
+            << " para a maquina 0x" << machine_ << ").";
         erro_msg = oss.str();
+        return false;
+    }
+    is_pe32_plus_ = opt_magic == kOptionalMagicPe32Plus;
+    if (is_pe32_plus_ && opt_hdr_size < 112) {
+        erro_msg = "Optional Header PE32+ truncado ou invalido.";
         return false;
     }
 
     linker_major_  = raw_[opt_off + 2];
     linker_minor_  = raw_[opt_off + 3];
     entry_rva_     = raw_u32(opt_off + 16);
-    image_base_    = raw_u32(opt_off + 28);
     size_of_image_ = raw_u32(opt_off + 56);
     subsystem_     = raw_u16(opt_off + 68);
-    const uint32_t num_rva_sizes = std::min<uint32_t>(raw_u32(opt_off + 92), 16u);
+    if (is_pe32_plus_) {
+        // PE32+: ImageBase de 8 bytes em +24, sem BaseOfData; diretorios em +112.
+        preferred_image_base64_ = raw_u64(opt_off + 24);
+        if (size_of_image_ >= 0xF0000000u - kX64RebaseBase) {
+            erro_msg = "Imagem PE32+ grande demais para o rebase em 32 bits.";
+            return false;
+        }
+        image_base_ = kX64RebaseBase;
+    } else {
+        image_base_ = raw_u32(opt_off + 28);
+        preferred_image_base64_ = image_base_;
+    }
+    const size_t nrva_off = opt_off + (is_pe32_plus_ ? 108 : 92);
+    const uint32_t num_rva_sizes = std::min<uint32_t>(raw_u32(nrva_off), 16u);
 
-    const size_t dd_off = opt_off + 96;
+    const size_t dd_off = opt_off + (is_pe32_plus_ ? 112 : 96);
     data_dirs_.resize(num_rva_sizes);
     for (uint32_t i = 0; i < num_rva_sizes; ++i) {
         const size_t entry_off = dd_off + static_cast<size_t>(i) * 8;
@@ -385,18 +410,22 @@ void PeImage::parse_imports() {
 
         if (lookup_off_opt) {
             size_t thunk_idx = 0;
+            const size_t thunk_size = is_pe32_plus_ ? 8 : 4;
             while (true) {
-                const size_t entry_off = *lookup_off_opt + thunk_idx * 4;
-                if (entry_off + 4 > raw_.size()) break;
-                const uint32_t thunk_val = raw_u32(entry_off);
-                if (thunk_val == 0) break;
+                const size_t entry_off = *lookup_off_opt + thunk_idx * thunk_size;
+                if (entry_off + thunk_size > raw_.size()) break;
+                // PE32+: thunk de 8 bytes, ordinal no bit 63; o RVA do nome cabe nos 31 bits baixos.
+                const uint64_t thunk_raw = is_pe32_plus_ ? raw_u64(entry_off) : raw_u32(entry_off);
+                if (thunk_raw == 0) break;
+                const bool by_ordinal = is_pe32_plus_ ? (thunk_raw >> 63) != 0 : (thunk_raw & 0x80000000u) != 0;
+                const uint32_t thunk_val = static_cast<uint32_t>(thunk_raw & 0x7FFFFFFFu);
 
                 PeImportSymbol sym{};
                 sym.dll_name  = dll_name;
-                sym.thunk_rva = first_thunk + static_cast<uint32_t>(thunk_idx * 4);
+                sym.thunk_rva = first_thunk + static_cast<uint32_t>(thunk_idx * thunk_size);
                 sym.iat_va    = image_base_ + sym.thunk_rva;
 
-                if ((thunk_val & 0x80000000u) != 0) {
+                if (by_ordinal) {
                     sym.by_ordinal = true;
                     sym.ordinal    = static_cast<uint16_t>(thunk_val & 0xFFFFu);
                 } else {
@@ -441,7 +470,21 @@ void PeImage::parse_relocations() {
             const uint16_t entry = raw_u16(cursor + 8 + i * 2);
             const uint8_t  type  = static_cast<uint8_t>(entry >> 12);
             const uint16_t delta = static_cast<uint16_t>(entry & 0x0FFFu);
-            if (type == kRelocHighLow) {
+            if (type == kRelocDir64 && is_pe32_plus_) {
+                // O alvo de 64 bits e convertido para o VA rebaseado (so os que caem dentro da imagem).
+                const uint32_t site_rva = page_rva + delta;
+                const uint32_t site_va  = image_base_ + site_rva;
+                if (auto off = rva_to_offset(site_rva); off && *off + 8 <= raw_.size()) {
+                    const uint64_t target64 = raw_u64(*off);
+                    if (target64 >= preferred_image_base64_ &&
+                        target64 - preferred_image_base64_ < size_of_image_) {
+                        const uint32_t target_va =
+                            image_base_ + static_cast<uint32_t>(target64 - preferred_image_base64_);
+                        relocations_.push_back(PeRelocation{site_rva, site_va, target_va, type});
+                        reloc_sites_.insert(site_va);
+                    }
+                }
+            } else if (type == kRelocHighLow) {
                 const uint32_t site_rva = page_rva + delta;
                 const uint32_t site_va  = image_base_ + site_rva;
                 uint32_t target_va = 0;
@@ -480,6 +523,8 @@ void PeImage::parse_pdata() {
 }
 
 void PeImage::parse_tls() {
+    // PE32+: os diretorios TLS e Load Config tem campos de 8 bytes; ainda nao lidos no x64.
+    if (is_pe32_plus_) return;
     if (data_dirs_.size() <= kDirTls) return;
     const auto dir = data_dirs_[kDirTls];
     if (dir.rva == 0 || dir.size < 24) return;
@@ -507,6 +552,8 @@ void PeImage::parse_tls() {
 }
 
 void PeImage::parse_load_config() {
+    // PE32+: os diretorios TLS e Load Config tem campos de 8 bytes; ainda nao lidos no x64.
+    if (is_pe32_plus_) return;
     if (data_dirs_.size() <= kDirLoadConfig) return;
     const auto dir = data_dirs_[kDirLoadConfig];
     if (dir.rva == 0 || dir.size < 64) return;

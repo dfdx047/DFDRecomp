@@ -118,7 +118,7 @@ struct PeDataDirectory {
     uint32_t size = 0;
 };
 
-// Representacao completa de um executavel/DLL PE32 (Windows x86 32-bit)
+// Representacao completa de um executavel/DLL PE32 (Windows x86 32-bit) ou PE32+ (x64, so analise por enquanto)
 class PeImage {
 public:
     bool load_from_file(const std::filesystem::path& path, std::string& erro_msg);
@@ -138,6 +138,13 @@ public:
     uint32_t entry_rva() const { return entry_rva_; }
     uint32_t entry_va() const { return entry_rva_ ? (image_base_ + entry_rva_) : 0; }
     bool is_dll() const { return (file_characteristics_ & 0x2000u) != 0; }
+
+    // PE32+ (x64, maquina 0x8664). A imagem e vista rebaseada em kX64RebaseBase: os VAs continuam de 32 bits
+    // (o x64 do Windows enderecia tudo dentro da imagem por RVA ou RIP-relative), e as relocacoes DIR64 ja saem
+    // com o alvo rebaseado. O runtime x64 mapeia a imagem na mesma base baixa (ver docs/x64.md).
+    static constexpr uint32_t kX64RebaseBase = 0x10000000u;
+    bool is_pe32_plus() const { return is_pe32_plus_; }
+    uint64_t preferred_image_base64() const { return preferred_image_base64_; }
 
     // Estruturas extraidas
     const std::vector<PeSection>& sections() const { return sections_; }
@@ -179,6 +186,7 @@ private:
 
     uint16_t raw_u16(size_t off) const;
     uint32_t raw_u32(size_t off) const;
+    uint64_t raw_u64(size_t off) const;
 
     std::string source_name_;
     std::vector<uint8_t> raw_;
@@ -192,6 +200,8 @@ private:
     uint32_t image_base_ = 0;
     uint32_t size_of_image_ = 0;
     uint32_t entry_rva_ = 0;
+    bool is_pe32_plus_ = false;
+    uint64_t preferred_image_base64_ = 0;
 
     std::vector<PeDataDirectory> data_dirs_;
     std::vector<PeSection> sections_;

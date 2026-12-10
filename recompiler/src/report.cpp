@@ -52,7 +52,14 @@ std::string generate_text_report(const PeImage& pe, const GameConfig& config, co
         o << "Jogo              : " << config.name << "\n";
     }
     o << "Arquivo PE        : " << pe.source_name() << " (" << pe.file_size() << " bytes)\n";
-    o << "Tipo              : " << (pe.is_dll() ? "DLL PE32 (x86 i386)" : "EXE PE32 (x86 i386)") << "\n";
+    if (pe.is_pe32_plus()) {
+        std::ostringstream base64;
+        base64 << "0x" << std::hex << std::uppercase << pe.preferred_image_base64();
+        o << "Tipo              : " << (pe.is_dll() ? "DLL PE32+ (x64)" : "EXE PE32+ (x64)")
+          << "  |  ImageBase preferida " << base64.str() << " (rebaseada abaixo)\n";
+    } else {
+        o << "Tipo              : " << (pe.is_dll() ? "DLL PE32 (x86 i386)" : "EXE PE32 (x86 i386)") << "\n";
+    }
     o << "Linker            : " << static_cast<int>(pe.linker_major()) << "." << static_cast<int>(pe.linker_minor()) << "\n";
     o << "ImageBase         : " << format_va(pe.image_base()) << "  |  SizeOfImage: " << format_va(pe.size_of_image()) << "\n";
     o << "EntryPoint        : " << format_va(pe.entry_va()) << " (RVA " << format_va(pe.entry_rva()) << ")\n";
@@ -74,7 +81,7 @@ std::string generate_text_report(const PeImage& pe, const GameConfig& config, co
     o << "[2] Metadados PE (Relocs, .pdata, TLS, /GS, SafeSEH, Imports/Exports)\n";
     o << "  Exports           : " << pe.exports().size() << "\n";
     o << "  Imports (IAT)     : " << pe.imports().size() << " simbolos em " << result.imports_by_dll.size() << " DLLs\n";
-    o << "  Relocacoes (.reloc): " << pe.relocations().size() << " entradas HIGHLOW\n";
+    o << "  Relocacoes (.reloc): " << pe.relocations().size() << (pe.is_pe32_plus() ? " entradas DIR64 (alvos rebaseados)\n" : " entradas HIGHLOW\n");
     o << "  Excecoes (.pdata) : " << pe.pdata_entries().size() << " entradas\n";
     o << "  TLS               : " << (pe.tls_info().present ? "presente" : "ausente")
       << " (callbacks: " << pe.tls_info().callback_vas.size() << ")\n";
@@ -149,7 +156,7 @@ std::string generate_text_report(const PeImage& pe, const GameConfig& config, co
 
     // Distribuicao de instrucoes
     const auto& st = result.insn_stats;
-    o << "[5] Estatisticas de Instrucoes Decodificadas (Zydis x86-32)\n";
+    o << "[5] Estatisticas de Instrucoes Decodificadas (Zydis " << (pe.is_pe32_plus() ? "x86-64" : "x86-32") << ")\n";
     o << "  Instrucoes unicas decodif.   : " << st.total_decoded << "\n";
     o << "  Erros de decodificacao       : " << st.decode_errors << "\n";
     o << "    - Inteiro / ALU / Memoria  : " << st.integer_alu_mem << "\n";

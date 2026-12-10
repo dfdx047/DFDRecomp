@@ -170,6 +170,12 @@ private:
         const ::ZydisDecodedOperand_* operands,
         const std::vector<struct RecentInsn>& recent,
         DetectedJumpTable& out_jt);
+    bool try_detect_jump_table_x64(
+        uint32_t func_va,
+        uint32_t branch_va,
+        uint32_t jmp_reg,  // ZydisRegister
+        const std::vector<struct RecentInsn>& recent,
+        DetectedJumpTable& out_jt);
 
     const PeImage& pe_;
     const GameConfig& config_;
