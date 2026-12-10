@@ -365,7 +365,8 @@ uint32_t KernelState::create_guest_thread(uint32_t start_va, uint32_t param, uin
     const uint32_t h = add_object(obj);
     uint8_t* base = mem_->base();
     const uint32_t real_fn = (param >= 0x1000u && param < 0x70000000u) ? mem_r32(base, param + 0x54u) : 0u;
-    std::fprintf(stderr, "[DFD-THREAD-CREATE] tid=%u h=0x%X start=0x%08X real_fn=0x%08X flags=0x%X\n",
+    if (dfd::rt::RuntimeConfig::get().log_level >= 2)
+        std::fprintf(stderr, "[DFD-THREAD-CREATE] tid=%u h=0x%X start=0x%08X real_fn=0x%08X flags=0x%X\n",
                  obj->thread_id, h, start_va, real_fn, creation_flags);
 
     obj->host_thread = std::thread([this, obj, base, start_va, param, stack_va, sz]() {
@@ -396,7 +397,8 @@ uint32_t KernelState::create_guest_thread(uint32_t start_va, uint32_t param, uin
             exit_code = ex.exit_code;
         }
 
-        std::fprintf(stderr, "[DFD-THREAD-EXIT] tid=%u start=0x%08X exit=0x%X\n",
+        if (dfd::rt::RuntimeConfig::get().log_level >= 2)
+            std::fprintf(stderr, "[DFD-THREAD-EXIT] tid=%u start=0x%08X exit=0x%X\n",
                      obj->thread_id, start_va, exit_code);
         {
             std::lock_guard<std::mutex> lk(obj->mtx);

@@ -190,7 +190,7 @@ void k32_Sleep(X86Context& ctx, uint8_t* base) {
 void k32_SleepEx(X86Context& ctx, uint8_t* base) {
     const uint32_t ms = stdcall_arg(ctx, base, 0);
     static thread_local int cnt = 0;
-    if (++cnt == 1) {
+    if (++cnt == 1 && dfd::rt::RuntimeConfig::get().log_level >= 2) {
         std::fprintf(stderr, "[DFD-SLEEPEX] tid=%u ms=%u EIP=0x%08X\n",
                      KernelState::current_thread_id(), ms, ctx.eip_atual);
     }
@@ -414,7 +414,7 @@ void k32_ReadFile(X86Context& ctx, uint8_t* base) {
     if (read_p) mem_w32(base, read_p, static_cast<uint32_t>(r));
     static std::atomic<uint32_t> g_rf_cnt{0};
     uint32_t rc = g_rf_cnt.fetch_add(1, std::memory_order_relaxed);
-    if (rc >= 8 && rc < 45) {
+    if (rc >= 8 && rc < 45 && dfd::rt::RuntimeConfig::get().log_level >= 2) {
         uint32_t d0 = (r >= 4) ? mem_r32(base, buf_va) : 0;
         uint32_t d1 = (r >= 8) ? mem_r32(base, buf_va + 4u) : 0;
         long long pos = ov_va ? static_cast<long long>((static_cast<uint64_t>(mem_r32(base, ov_va + 12u)) << 32) | mem_r32(base, ov_va + 8u))
