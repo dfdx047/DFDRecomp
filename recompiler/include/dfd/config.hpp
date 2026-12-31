@@ -35,6 +35,8 @@ struct CodegenOptions {
     uint32_t functions_per_file = 2000;
     std::string output_dir = "generated";
     std::unordered_set<uint32_t> x87_80bit_functions; // Funcoes que exigem precisao 80-bit via softfloat
+    uint32_t setjmp_address = 0;  // _setjmp3 do CRT do guest; 0 = o jogo nao usa (ver runtime guest_setjmp.hpp)
+    uint32_t longjmp_address = 0; // longjmp do CRT do guest
 };
 
 // Configuracao completa carregada a partir do TOML de um jogo

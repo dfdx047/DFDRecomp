@@ -5,6 +5,7 @@ set(DFD_RUNTIME_SOURCES
     src/heap.cpp
     src/kernel.cpp
     src/runtime.cpp
+    src/guest_setjmp.cpp
     src/win32_hle.cpp
     src/dxt_etc2.cpp
     src/android_platform.cpp

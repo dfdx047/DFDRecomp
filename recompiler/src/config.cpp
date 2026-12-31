@@ -108,6 +108,17 @@ bool GameConfig::load_from_file(const std::filesystem::path& path, GameConfig& o
         if (auto v = (*cg)["output_dir"].value<std::string>()) {
             out.codegen.output_dir = *v;
         }
+        for (const auto& [key, dst] : {std::pair{"setjmp_address", &out.codegen.setjmp_address},
+                                       std::pair{"longjmp_address", &out.codegen.longjmp_address}}) {
+            if (const auto* node = cg->get(key); node && !parse_u32_node(*node, *dst)) {
+                erro_msg = std::string("Valor invalido em [codegen].") + key;
+                return false;
+            }
+        }
+        if ((out.codegen.setjmp_address == 0) != (out.codegen.longjmp_address == 0)) {
+            erro_msg = "[codegen].setjmp_address e longjmp_address vem sempre juntos";
+            return false;
+        }
         if (auto* arr = (*cg)["x87_80bit_functions"].as_array()) {
             for (const auto& elem : *arr) {
                 uint32_t va = 0;

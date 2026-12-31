@@ -582,6 +582,9 @@ std::string CodeGenerator::generate_single_function_cpp(
       << " (origens: " << format_origins(fn.origins) << ", insns: " << sites.size() << ")\n";
     o << "extern \"C\" void __imp__" << sym << "(dfd::rt::X86Context& ctx, uint8_t* base) {\n";
     o << "    (void)base;\n";
+    if (config_.codegen.longjmp_address != 0 && fn.entry_va == config_.codegen.longjmp_address) {
+        o << "    dfd::rt::guest_longjmp(ctx, base); // so volta se nao houver ponto do host para este jmp_buf\n";
+    }
     o << "    DFD_LOAD_CTX();\n";
     o << "    uint8_t cf = ctx.cf, pf = ctx.pf, af = ctx.af, zf = ctx.zf, sf = ctx.sf, of = ctx.of, df = ctx.df;\n";
     o << "    (void)eax; (void)ecx; (void)edx; (void)ebx; (void)esp; (void)ebp; (void)esi; (void)edi;\n";
@@ -1223,6 +1226,9 @@ std::string CodeGenerator::generate_single_function_cpp(
                     if (target == next_pc) {
                         // Padrao PIC `call $+5`: apenas empilha next_pc
                         o << "    DFD_PUSH32(" << hex32(next_pc) << ");\n";
+                    } else if (target == config_.codegen.setjmp_address && func_by_va_.contains(target)) {
+                        o << "    DFD_PUSH32(" << hex32(next_pc) << "); ctx.eip_atual = " << hex32(pc)
+                          << "; DFD_FLUSH_CTX(); DFD_GUEST_SETJMP(ctx, base, " << func_symbol(target) << "); DFD_RELOAD_CTX();\n";
                     } else if (func_by_va_.contains(target)) {
                         o << "    DFD_PUSH32(" << hex32(next_pc) << "); ctx.eip_atual = " << hex32(pc)
                           << "; DFD_FLUSH_CTX(); " << func_symbol(target) << "(ctx, base); DFD_RELOAD_CTX();\n";
@@ -1476,14 +1482,20 @@ bool CodeGenerator::generate(const CodegenRunOptions& opts, CodegenStats& out_st
             return false;
         }
         f << "// Arquivo gerado automaticamente pelo DFDRecomp — bloco " << shard << "\n"
-          << "#include \"" << opts.module_prefix << "_common.hpp\"\n\n";
+          << "#include \"" << opts.module_prefix << "_common.hpp\"\n";
 
         const size_t begin = shard * per_file;
         const size_t end   = std::min(total_funcs, begin + per_file);
+        std::string body;
         for (size_t i = begin; i < end; ++i) {
-            f << generate_single_function_cpp(analysis_.functions[i], opts.emit_comments, opts.enable_flag_liveness, &out_stats, opts.abi_dead_flags);
+            body += generate_single_function_cpp(analysis_.functions[i], opts.emit_comments, opts.enable_flag_liveness, &out_stats, opts.abi_dead_flags);
             ++out_stats.functions_emitted;
         }
+        // So nos blocos que usam, para o cabecalho comum (e a recompilacao de tudo) nao mudar.
+        if (body.find("DFD_GUEST_SETJMP(") != std::string::npos || body.find("dfd::rt::guest_longjmp(") != std::string::npos) {
+            f << "#include \"dfd/rt/guest_setjmp.hpp\"\n";
+        }
+        f << "\n" << body;
 
         out_stats.generated_cpp_files.push_back(cpp_path);
         ++out_stats.files_written;
