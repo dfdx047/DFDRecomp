@@ -80,6 +80,11 @@ std::filesystem::path KernelState::current_dir() const {
 }
 
 std::filesystem::path KernelState::resolve_guest_path(const std::string& win_path) const {
+    const std::filesystem::path p = map_guest_path(win_path);
+    return path_filter_ ? path_filter_(p) : p;
+}
+
+std::filesystem::path KernelState::map_guest_path(const std::string& win_path) const {
     std::string p = win_path;
     std::replace(p.begin(), p.end(), '\\', '/');
 

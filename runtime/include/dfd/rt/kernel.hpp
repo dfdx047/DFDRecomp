@@ -81,6 +81,9 @@ public:
     // Redireciona caminhos Windows ("C:\\...", "GameData\\...") para DFD_GAME_DIR / DFD_SAVE_DIR
     std::filesystem::path resolve_guest_path(const std::string& win_path) const;
     void set_current_dir(const std::filesystem::path& dir);
+    // Ultima palavra sobre o arquivo do host que um caminho do guest abre (ex.: pasta de saves do port). Definir antes do jogo.
+    using PathFilter = std::filesystem::path (*)(const std::filesystem::path&);
+    void set_path_filter(PathFilter filter) { path_filter_ = filter; }
     std::filesystem::path current_dir() const;
 
     // Gerenciamento de handles (0x1000+)
@@ -135,6 +138,8 @@ private:
 
     mutable std::mutex dir_mtx_;
     std::filesystem::path current_dir_;
+    PathFilter path_filter_ = nullptr;
+    std::filesystem::path map_guest_path(const std::string& win_path) const;
 
     mutable std::mutex tls_mtx_;
     std::vector<bool> tls_used_;
