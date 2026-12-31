@@ -377,7 +377,8 @@ std::string CodeGenerator::generate_single_function_cpp(
     bool emit_comments,
     bool enable_flag_liveness,
     CodegenStats* accum_stats,
-    bool abi_dead_flags) {
+    bool abi_dead_flags,
+    FlagSummary* summary_only) {
 
     ZydisDecoder dec{};
     ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
@@ -409,7 +410,9 @@ std::string CodeGenerator::generate_single_function_cpp(
                 break;
             }
             char buf[192]{};
-            if (ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&fmt, &ds.insn, ds.ops, ds.insn.operand_count_visible, buf, sizeof(buf), pc, ZYAN_NULL))) {
+            if (summary_only) {
+                // So a analise de flags: o texto nao e usado
+            } else if (ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&fmt, &ds.insn, ds.ops, ds.insn.operand_count_visible, buf, sizeof(buf), pc, ZYAN_NULL))) {
                 ds.text = buf;
             } else {
                 const char* m = ZydisMnemonicGetString(ds.insn.mnemonic);
@@ -478,12 +481,35 @@ std::string CodeGenerator::generate_single_function_cpp(
     }
 
     // 1.5 Analise de vivacidade de flags intra-funcao (backward dataflow fixpoint)
+    auto flags_of = [](const std::unordered_map<uint32_t, uint8_t>& map, uint32_t va) -> uint8_t {
+        auto it = map.find(va);
+        return it == map.end() ? uint8_t(kF_None) : it->second;
+    };
+    auto direct_target = [&](const DecodedSite& ds) -> uint32_t {
+        ZyanU64 t64 = 0;
+        if (ds.insn.operand_count_visible >= 1 && ds.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+            ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&ds.insn, &ds.ops[0], ds.va, &t64)) &&
+            func_by_va_.contains(static_cast<uint32_t>(t64))) {
+            return static_cast<uint32_t>(t64);
+        }
+        return 0;
+    };
+    const uint8_t flags_returned = flags_of(flags_at_return_, fn.entry_va);
     std::unordered_map<uint32_t, uint8_t> live_out_flags;
     if (enable_flag_liveness && !sites.empty()) {
         std::unordered_map<uint32_t, std::vector<uint32_t>> succs;
         std::unordered_map<uint32_t, uint8_t> exit_live_mask;
         std::unordered_map<uint32_t, uint8_t> use_map, def_map, live_in;
-        const uint8_t ret_exit_mask = abi_dead_flags ? kF_DF : kF_ALL;
+        const uint8_t ret_exit_mask = abi_dead_flags ? static_cast<uint8_t>(kF_DF | flags_returned) : uint8_t(kF_ALL);
+        // Saida da funcao para um destino: se ele e conhecido vale o que ele le; se nao, tudo fica vivo.
+        auto exit_to = [&](uint32_t t) -> uint8_t {
+            if (!abi_dead_flags) return kF_ALL;
+            if (t != 0 && func_by_va_.contains(t)) {
+                if (summary_only) summary_only->tail_targets.push_back(t);
+                return static_cast<uint8_t>(kF_DF | flags_of(flags_at_entry_, t));
+            }
+            return summary_only ? kF_DF : kF_ALL;
+        };
 
         for (const auto& [va, ds] : sites) {
             uint8_t u = 0, d = 0;
@@ -491,6 +517,9 @@ std::string CodeGenerator::generate_single_function_cpp(
             if (abi_dead_flags && (ds.insn.mnemonic == ZYDIS_MNEMONIC_CALL || ds.insn.mnemonic == ZYDIS_MNEMONIC_RET)) {
                 // Na ABI Win32 C/C++ (cdecl/stdcall/thiscall), CF..OF sao caller-clobbered; apenas DF e preservado
                 u = kF_DF;
+                if (const uint32_t t = direct_target(ds); t != 0 && ds.insn.mnemonic == ZYDIS_MNEMONIC_CALL) {
+                    u |= flags_of(flags_at_entry_, t);
+                }
                 if (ds.insn.mnemonic == ZYDIS_MNEMONIC_CALL) d = kF_OSZAPC;
             }
             use_map[va] = u;
@@ -508,32 +537,32 @@ std::string CodeGenerator::generate_single_function_cpp(
                 if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&ds.insn, &ds.ops[0], va, &t64))) {
                     const uint32_t t = static_cast<uint32_t>(t64);
                     if (sites.contains(t)) sc.push_back(t);
-                    else exit_live_mask[va] |= kF_ALL;
+                    else exit_live_mask[va] |= exit_to(t);
                 }
                 if (sites.contains(next_pc)) sc.push_back(next_pc);
-                else exit_live_mask[va] |= kF_ALL;
+                else exit_live_mask[va] |= exit_to(next_pc);
             } else if (m == ZYDIS_MNEMONIC_JMP) {
                 if (ds.insn.operand_count_visible >= 1 && ds.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
                     ZyanU64 t64 = 0;
                     if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&ds.insn, &ds.ops[0], va, &t64))) {
                         const uint32_t t = static_cast<uint32_t>(t64);
                         if (sites.contains(t)) sc.push_back(t);
-                        else exit_live_mask[va] |= kF_ALL;
+                        else exit_live_mask[va] |= exit_to(t);
                     }
                 } else if (auto jtit = jt_by_branch_va_.find(va); jtit != jt_by_branch_va_.end()) {
                     for (uint32_t t : jtit->second->targets) {
                         if (sites.contains(t)) sc.push_back(t);
                     }
-                    exit_live_mask[va] |= kF_ALL; // default -> x86_icall
+                    exit_live_mask[va] |= exit_to(0); // default -> x86_icall
                 } else {
-                    exit_live_mask[va] |= kF_ALL;
+                    exit_live_mask[va] |= exit_to(0);
                 }
             } else if (m == ZYDIS_MNEMONIC_RET || m == ZYDIS_MNEMONIC_UD2 || m == ZYDIS_MNEMONIC_HLT ||
                        m == ZYDIS_MNEMONIC_IRET || m == ZYDIS_MNEMONIC_IRETD) {
                 exit_live_mask[va] |= ret_exit_mask;
             } else {
                 if (sites.contains(next_pc)) sc.push_back(next_pc);
-                else exit_live_mask[va] |= kF_ALL; // fallthrough para chunk/split externo: flags DEVEM permanecer vivas!
+                else exit_live_mask[va] |= exit_to(next_pc); // fallthrough para chunk/split externo
             }
         }
 
@@ -552,6 +581,32 @@ std::string CodeGenerator::generate_single_function_cpp(
                 }
             }
         }
+    }
+
+    if (summary_only) {
+        for (const auto& [va, ds] : sites) {
+            if (ds.insn.mnemonic != ZYDIS_MNEMONIC_CALL) continue;
+            const uint8_t after = live_out_flags[va] & kF_OSZAPC;
+            if (const uint32_t t = direct_target(ds); t != 0) {
+                summary_only->calls.emplace_back(t, after);
+            } else if (after != 0) {
+                ++summary_only->indirect_live;
+            }
+        }
+        // Um bloco com VA menor nao muda a entrada: a vivacidade e a do proprio entry_va.
+        if (auto it = sites.find(fn.entry_va); it != sites.end()) {
+            uint8_t u = 0, d = 0;
+            compute_insn_flag_use_def(it->second.insn, u, d);
+            if (it->second.insn.mnemonic == ZYDIS_MNEMONIC_CALL) {
+                const uint32_t t = direct_target(it->second);
+                u = t ? flags_of(flags_at_entry_, t) : uint8_t(kF_None);
+                d = kF_OSZAPC;
+            } else if (it->second.insn.mnemonic == ZYDIS_MNEMONIC_RET) {
+                u = flags_returned;
+            }
+            summary_only->live_at_entry = static_cast<uint8_t>((u | (live_out_flags[fn.entry_va] & ~d)) & kF_OSZAPC);
+        }
+        return {};
     }
 
     // Garante que todo fallthrough nao-adjacente e todo destino interno de branch tenha label declarado
@@ -575,12 +630,28 @@ std::string CodeGenerator::generate_single_function_cpp(
         }
     }
 
+    // CALL e RET so salvam e recarregam as flags onde a analise entre funcoes achou quem as leia. O DF vale 0 nas chamadas
+    // pela ABI; a funcao que o muda mantem o caminho completo. Saltos para fora da funcao continuam salvando tudo.
+    bool gpr_only_calls = abi_dead_flags && enable_flag_liveness;
+    for (const auto& [va, ds] : sites) {
+        const auto mn = ds.insn.mnemonic;
+        if (mn == ZYDIS_MNEMONIC_STD || mn == ZYDIS_MNEMONIC_CLD || mn == ZYDIS_MNEMONIC_POPF || mn == ZYDIS_MNEMONIC_POPFD) {
+            gpr_only_calls = false;
+            break;
+        }
+    }
+    auto flush_text = [&](uint8_t needed) { return gpr_only_calls && needed == 0 ? "DFD_FLUSH_GPR();" : "DFD_FLUSH_CTX();"; };
+    auto reload_text = [&](uint8_t needed) { return gpr_only_calls && needed == 0 ? "DFD_RELOAD_GPR();" : "DFD_RELOAD_CTX();"; };
+
     // 2. Emite assinatura + alias fraco
     const std::string sym = func_symbol(fn.entry_va);
     std::ostringstream o;
     o << "// Funcao " << fn.name << " @ " << format_va(fn.entry_va)
       << " (origens: " << format_origins(fn.origins) << ", insns: " << sites.size() << ")\n";
-    o << "extern \"C\" void __imp__" << sym << "(dfd::rt::X86Context& ctx, uint8_t* base) {\n";
+    // O contexto fica fora da memoria do guest. Sem o __restrict, cada escrita do jogo (uint8_t*) obrigava o compilador a
+    // recarregar a pilha x87, as flags e os XMM do contexto.
+    o << "extern \"C\" void __imp__" << sym
+      << "(dfd::rt::X86Context& __restrict ctx, uint8_t* __restrict base) {\n";
     o << "    (void)base;\n";
     if (config_.codegen.longjmp_address != 0 && fn.entry_va == config_.codegen.longjmp_address) {
         o << "    dfd::rt::guest_longjmp(ctx, base); // so volta se nao houver ponto do host para este jmp_buf\n";
@@ -1219,6 +1290,8 @@ std::string CodeGenerator::generate_single_function_cpp(
         // --- CONTROLE DE FLUXO: CALL ---
         else if (m == ZYDIS_MNEMONIC_CALL && insn.operand_count_visible >= 1) {
             const auto& op0 = ops[0];
+            const char* const flush_call = flush_text(flags_of(flags_at_entry_, direct_target(ds)));
+            const char* const reload_call = reload_text(static_cast<uint8_t>(live_out_flags[pc] & kF_OSZAPC));
             if (op0.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
                 ZyanU64 t64 = 0;
                 if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&insn, &op0, pc, &t64))) {
@@ -1228,13 +1301,13 @@ std::string CodeGenerator::generate_single_function_cpp(
                         o << "    DFD_PUSH32(" << hex32(next_pc) << ");\n";
                     } else if (target == config_.codegen.setjmp_address && func_by_va_.contains(target)) {
                         o << "    DFD_PUSH32(" << hex32(next_pc) << "); ctx.eip_atual = " << hex32(pc)
-                          << "; DFD_FLUSH_CTX(); DFD_GUEST_SETJMP(ctx, base, " << func_symbol(target) << "); DFD_RELOAD_CTX();\n";
+                          << "; " << flush_call << " DFD_GUEST_SETJMP(ctx, base, " << func_symbol(target) << "); " << reload_call << "\n";
                     } else if (func_by_va_.contains(target)) {
                         o << "    DFD_PUSH32(" << hex32(next_pc) << "); ctx.eip_atual = " << hex32(pc)
-                          << "; DFD_FLUSH_CTX(); " << func_symbol(target) << "(ctx, base); DFD_RELOAD_CTX();\n";
+                          << "; " << flush_call << " " << func_symbol(target) << "(ctx, base); " << reload_call << "\n";
                     } else {
                         o << "    DFD_PUSH32(" << hex32(next_pc) << "); ctx.eip_atual = " << hex32(pc)
-                          << "; DFD_FLUSH_CTX(); x86_icall_fast(ctx, base, " << hex32(target) << "); DFD_RELOAD_CTX();\n";
+                          << "; " << flush_call << " x86_icall_fast(ctx, base, " << hex32(target) << "); " << reload_call << "\n";
                     }
                     handled = true;
                 }
@@ -1245,14 +1318,14 @@ std::string CodeGenerator::generate_single_function_cpp(
                        iat_va_to_import_id_.contains(static_cast<uint32_t>(op0.mem.disp.value))) {
                 const uint32_t imp_id = iat_va_to_import_id_.at(static_cast<uint32_t>(op0.mem.disp.value));
                 o << "    DFD_PUSH32(" << hex32(next_pc) << "); ctx.eip_atual = " << hex32(pc)
-                  << "; DFD_FLUSH_CTX(); x86_kernel(ctx, base, " << imp_id << "u); DFD_RELOAD_CTX();\n";
+                  << "; " << flush_call << " x86_kernel(ctx, base, " << imp_id << "u); " << reload_call << "\n";
                 handled = true;
             } else {
                 std::string tgt = op_read_expr(op0, 32);
                 if (!tgt.empty()) {
                     o << "    { uint32_t target = " << tgt << "; DFD_PUSH32(" << hex32(next_pc)
                       << "); ctx.eip_atual = " << hex32(pc)
-                      << "; DFD_FLUSH_CTX(); x86_icall_fast(ctx, base, target); DFD_RELOAD_CTX(); }\n";
+                      << "; " << flush_call << " x86_icall_fast(ctx, base, target); " << reload_call << " }\n";
                     handled = true;
                 }
             }
@@ -1265,7 +1338,7 @@ std::string CodeGenerator::generate_single_function_cpp(
             }
             o << "    { uint32_t ret_va = 0; DFD_POP32(ret_va); ";
             if (imm != 0) o << "esp += " << hex32(imm) << "; ";
-            o << "ctx.eip_atual = ret_va; DFD_FLUSH_CTX(); return; }\n";
+            o << "ctx.eip_atual = ret_va; " << flush_text(flags_returned) << " return; }\n";
             handled = true;
         }
         // --- CONTROLE DE FLUXO: Jcc / JECXZ / LOOP ---
@@ -1387,6 +1460,58 @@ std::string CodeGenerator::generate_single_function_cpp(
     return o.str();
 }
 
+void CodeGenerator::analyze_flags_across_calls(CodegenStats& out_stats) {
+    flags_at_entry_.clear();
+    flags_at_return_.clear();
+    std::unordered_map<uint32_t, std::vector<uint32_t>> callers;
+    std::unordered_set<uint32_t> seen, pending;
+    std::queue<uint32_t> work;
+    for (const auto& fn : analysis_.functions) {
+        work.push(fn.entry_va);
+        pending.insert(fn.entry_va);
+    }
+    auto enqueue = [&](uint32_t va) {
+        if (pending.insert(va).second) work.push(va);
+    };
+    std::unordered_map<uint32_t, uint32_t> indirect;
+    // As mascaras so crescem, entao termina.
+    while (!work.empty()) {
+        const uint32_t va = work.front();
+        work.pop();
+        pending.erase(va);
+        FlagSummary s;
+        generate_single_function_cpp(*func_by_va_.at(va), false, true, nullptr, true, &s);
+        if (seen.insert(va).second) {
+            for (const auto& [t, after] : s.calls) callers[t].push_back(va);
+            for (uint32_t t : s.tail_targets) callers[t].push_back(va);
+        }
+        indirect[va] = s.indirect_live;
+        auto grow = [](std::unordered_map<uint32_t, uint8_t>& map, uint32_t key, uint8_t bits) {
+            if (bits == 0) return false;
+            uint8_t& cur = map[key];
+            const uint8_t merged = cur | bits;
+            const bool changed = merged != cur;
+            cur = merged;
+            return changed;
+        };
+        for (const auto& [t, after] : s.calls) {
+            if (grow(flags_at_return_, t, after)) enqueue(t);
+        }
+        if (auto it = flags_at_return_.find(va); it != flags_at_return_.end()) {
+            const uint8_t returned = it->second;
+            for (uint32_t t : s.tail_targets) {
+                if (grow(flags_at_return_, t, returned)) enqueue(t);
+            }
+        }
+        if (grow(flags_at_entry_, va, s.live_at_entry)) {
+            for (uint32_t c : callers[va]) enqueue(c);
+        }
+    }
+    out_stats.functions_reading_flags_at_entry = static_cast<uint32_t>(flags_at_entry_.size());
+    out_stats.functions_returning_flags = static_cast<uint32_t>(flags_at_return_.size());
+    for (const auto& [va, n] : indirect) out_stats.indirect_calls_with_live_flags += n;
+}
+
 bool CodeGenerator::generate(const CodegenRunOptions& opts, CodegenStats& out_stats, std::string& erro_msg) {
     const auto t0 = std::chrono::steady_clock::now();
     out_stats = CodegenStats{};
@@ -1430,6 +1555,8 @@ bool CodeGenerator::generate(const CodegenRunOptions& opts, CodegenStats& out_st
           << "#endif\n\n"
           << "#if defined(__aarch64__) && defined(DFD_PINNED_ABI)\n"
           << "#define DFD_LOAD_CTX() DFD_PIN_LOCALS()\n"
+          << "#define DFD_FLUSH_GPR() DFD_PIN_FLUSH_GPRS()\n"
+          << "#define DFD_RELOAD_GPR() DFD_PIN_RELOAD_GPRS()\n"
           << "#define DFD_FLUSH_CTX() do { \\\n"
           << "    DFD_PIN_FLUSH_GPRS(); \\\n"
           << "    ctx.cf = cf; ctx.pf = pf; ctx.af = af; ctx.zf = zf; \\\n"
@@ -1444,6 +1571,14 @@ bool CodeGenerator::generate(const CodegenRunOptions& opts, CodegenStats& out_st
           << "#define DFD_LOAD_CTX() \\\n"
           << "    uint32_t eax = ctx.eax, ecx = ctx.ecx, edx = ctx.edx, ebx = ctx.ebx; \\\n"
           << "    uint32_t esp = ctx.esp, ebp = ctx.ebp, esi = ctx.esi, edi = ctx.edi\n"
+          << "#define DFD_FLUSH_GPR() do { \\\n"
+          << "    ctx.eax = eax; ctx.ecx = ecx; ctx.edx = edx; ctx.ebx = ebx; \\\n"
+          << "    ctx.esp = esp; ctx.ebp = ebp; ctx.esi = esi; ctx.edi = edi; \\\n"
+          << "} while (0)\n"
+          << "#define DFD_RELOAD_GPR() do { \\\n"
+          << "    eax = ctx.eax; ecx = ctx.ecx; edx = ctx.edx; ebx = ctx.ebx; \\\n"
+          << "    esp = ctx.esp; ebp = ctx.ebp; esi = ctx.esi; edi = ctx.edi; \\\n"
+          << "} while (0)\n"
           << "#define DFD_FLUSH_CTX() do { \\\n"
           << "    ctx.eax = eax; ctx.ecx = ecx; ctx.edx = edx; ctx.ebx = ebx; \\\n"
           << "    ctx.esp = esp; ctx.ebp = ebp; ctx.esi = esi; ctx.edi = edi; \\\n"
@@ -1467,6 +1602,8 @@ bool CodeGenerator::generate(const CodegenRunOptions& opts, CodegenStats& out_st
         h << "} // extern \"C\"\n\n"
           << "void dfd_register_generated_module(dfd::rt::Runtime& rt);\n";
     }
+
+    if (opts.enable_flag_liveness && opts.abi_dead_flags) analyze_flags_across_calls(out_stats);
 
     // 2. Arquivos .cpp divididos (ex.: 2000 funcoes por arquivo)
     const size_t total_funcs = analysis_.functions.size();

@@ -197,6 +197,11 @@ int main(int argc, char** argv) {
                   << stats.functions_emitted << " funcoes em " << stats.files_written << " arquivos .cpp, "
                   << stats.instructions_emitted << " instrucoes emitidas, "
                   << stats.traps_emitted << " traps.\n";
+        if (stats.functions_reading_flags_at_entry || stats.functions_returning_flags) {
+            std::cout << "[DFDRecomp] Flags entre funcoes: " << stats.functions_reading_flags_at_entry
+                      << " leem na entrada, " << stats.functions_returning_flags << " devolvem no RET, "
+                      << stats.indirect_calls_with_live_flags << " chamadas indiretas com flags lidas depois.\n";
+        }
     }
 
     return 0;
