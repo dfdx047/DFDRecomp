@@ -26,9 +26,14 @@ games/*/gen/
 games/*/output/
 games/*/data/
 
-# IDEs / temporarios
+# IDEs / temporarios / chaves
 .idea/
 .vscode/
 *.swp
 *~
 compile_commands.json
+*.jks
+*.keystore
+*.pem
+*.key
+keystore.properties

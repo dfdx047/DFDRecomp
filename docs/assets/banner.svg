@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#080B12"/>
+      <stop offset="55%" stop-color="#0E1422"/>
+      <stop offset="100%" stop-color="#111026"/>
+    </linearGradient>
+    <radialGradient id="auraLeft" cx="15%" cy="50%" r="38%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auraRight" cx="88%" cy="48%" r="38%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#67E8F9"/>
+      <stop offset="50%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="frameBorder" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.75"/>
+      <stop offset="50%" stop-color="#1E293B" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.75"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1E293B" stroke-width="1" opacity="0.5"/>
+    </pattern>
+  </defs>
+
+  <!-- Main Canvas -->
+  <rect x="4" y="4" width="1272" height="412" rx="22" fill="url(#bg)" stroke="url(#frameBorder)" stroke-width="2.5"/>
+  <rect x="4" y="4" width="1272" height="412" rx="22" fill="url(#grid)" opacity="0.55"/>
+  <rect x="4" y="4" width="1272" height="412" rx="22" fill="url(#auraLeft)"/>
+  <rect x="4" y="4" width="1272" height="412" rx="22" fill="url(#auraRight)"/>
+
+  <!-- Top accent bar -->
+  <rect x="52" y="42" width="64" height="4" rx="2" fill="url(#accentGrad)"/>
+  <text x="128" y="49" fill="#38BDF8" font-family="DejaVu Sans Mono, monospace" font-size="13" font-weight="bold" letter-spacing="2">STATIC PC RECOMPILER · PE32 (x86) &amp; PE32+ (x64) → C++20 / ARM64</text>
+
+  <!-- Left Icon Tile -->
+  <g transform="translate(52, 92)">
+    <rect x="0" y="0" width="212" height="212" rx="46" fill="#0B111E" stroke="url(#accentGrad)" stroke-width="3"/>
+    <polygon points="106,24 178,66 178,146 106,188 34,146 34,66" fill="#080D18" stroke="url(#accentGrad)" stroke-width="2.8"/>
+    <!-- Chevrons -->
+    <path d="M 90 68 L 58 106 L 90 144 L 103 134 L 79 106 L 103 78 Z" fill="#67E8F9"/>
+    <path d="M 116 68 L 154 106 L 116 144 L 103 134 L 132 106 L 103 78 Z" fill="url(#accentGrad)"/>
+    <rect x="64" y="150" width="84" height="22" rx="6" fill="#0F172A" stroke="#38BDF8" stroke-width="1.2"/>
+    <text x="106" y="165" fill="#E0F2FE" font-family="DejaVu Sans Mono, monospace" font-size="11" font-weight="bold" text-anchor="middle">x86 · x64</text>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="304" y="176" fill="#F8FAFC" font-family="Fira Sans, DejaVu Sans, sans-serif" font-size="76" font-weight="800" letter-spacing="-1">DFDRecomp</text>
+  <text x="306" y="216" fill="#CBD5E1" font-family="Fira Sans, DejaVu Sans, sans-serif" font-size="19.5" font-weight="500">Static Binary Recompiler for 32-bit (x86) &amp; 64-bit (x64) PC Games</text>
+  <text x="306" y="246" fill="#94A3B8" font-family="Fira Sans, DejaVu Sans, sans-serif" font-size="16" font-weight="400">Ahead-of-time PE32 / PE32+ analysis, C++20 codegen, Win32 HLE &amp; ARM64 runtime</text>
+
+  <!-- Tech Chips -->
+  <g font-family="DejaVu Sans Mono, monospace" font-size="12.5" font-weight="bold">
+    <rect x="304" y="276" width="126" height="32" rx="8" fill="#0C2230" stroke="#22D3EE" stroke-width="1.2"/>
+    <text x="367" y="297" fill="#67E8F9" text-anchor="middle">x86 &amp; x64 PE</text>
+
+    <rect x="440" y="276" width="116" height="32" rx="8" fill="#171732" stroke="#818CF8" stroke-width="1.2"/>
+    <text x="498" y="297" fill="#C7D2FE" text-anchor="middle">ZYDIS v4.1</text>
+
+    <rect x="566" y="276" width="126" height="32" rx="8" fill="#111C2D" stroke="#334155" stroke-width="1.2"/>
+    <text x="629" y="297" fill="#E2E8F0" text-anchor="middle">SSE → NEON</text>
+
+    <rect x="702" y="276" width="146" height="32" rx="8" fill="#111C2D" stroke="#334155" stroke-width="1.2"/>
+    <text x="775" y="297" fill="#E2E8F0" text-anchor="middle">LINUX &amp; ANDROID</text>
+  </g>
+
+  <!-- Right Panel: Architecture Card -->
+  <g transform="translate(952, 76)">
+    <rect x="0" y="0" width="280" height="268" rx="16" fill="#0A0F1C" stroke="#26334D" stroke-width="1.5"/>
+    <text x="20" y="32" fill="#38BDF8" font-family="DejaVu Sans Mono, monospace" font-size="12" font-weight="bold">COMPILATION STAGES</text>
+    <line x1="20" y1="44" x2="260" y2="44" stroke="#1E293B" stroke-width="1"/>
+
+    <!-- Stage 1 -->
+    <rect x="20" y="58" width="240" height="36" rx="8" fill="#0F1829" stroke="#253654" stroke-width="1"/>
+    <circle cx="38" cy="76" r="5" fill="#22D3EE"/>
+    <text x="54" y="81" fill="#E2E8F0" font-family="DejaVu Sans Mono, monospace" font-size="12.5">PE32 / PE32+ &amp; .pdata</text>
+
+    <path d="M 140 94 L 140 107" stroke="#38BDF8" stroke-width="2"/>
+
+    <!-- Stage 2 -->
+    <rect x="20" y="109" width="240" height="36" rx="8" fill="#0F1829" stroke="#253654" stroke-width="1"/>
+    <circle cx="38" cy="127" r="5" fill="#38BDF8"/>
+    <text x="54" y="132" fill="#E2E8F0" font-family="DejaVu Sans Mono, monospace" font-size="12.5">CFG, VTables &amp; Switch</text>
+
+    <path d="M 140 145 L 140 158" stroke="#818CF8" stroke-width="2"/>
+
+    <!-- Stage 3 -->
+    <rect x="20" y="160" width="240" height="36" rx="8" fill="#131A33" stroke="#6366F1" stroke-width="1.2"/>
+    <circle cx="38" cy="178" r="5" fill="#818CF8"/>
+    <text x="54" y="183" fill="#E0E7FF" font-family="DejaVu Sans Mono, monospace" font-size="12.5">C++20 + Pinned ARM64</text>
+
+    <path d="M 140 196 L 140 209" stroke="#818CF8" stroke-width="2"/>
+
+    <!-- Stage 4 -->
+    <rect x="20" y="211" width="240" height="36" rx="8" fill="#0D202C" stroke="#22D3EE" stroke-width="1.2"/>
+    <circle cx="38" cy="229" r="5" fill="#67E8F9"/>
+    <text x="54" y="234" fill="#CFFAFE" font-family="DejaVu Sans Mono, monospace" font-size="12.5">Win32 HLE + DXVK</text>
+  </g>
+
+  <!-- Footer -->
+  <text x="52" y="382" fill="#64748B" font-family="DejaVu Sans Mono, monospace" font-size="12">github.com/dfdx047/DFDRecomp  ·  MIT License  ·  C++20 Static Recompiler &amp; Runtime</text>
+</svg>

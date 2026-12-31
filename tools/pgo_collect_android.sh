@@ -7,7 +7,7 @@ set -euo pipefail
 SERIAL="${1:?Informe o serial ADB (ex.: 192.168.1.136:5555)}"
 PKG="${2:?Informe o pacote Android (ex.: com.dfdx047.zandatsu)}"
 OUT_PROFDATA="${3:?Informe o caminho de saida .profdata}"
-NDK_DIR="${4:-/home/dfdx047/Android/Sdk/ndk/28.2.13676358}"
+NDK_DIR="${4:-${ANDROID_NDK_HOME:-$HOME/Android/Sdk/ndk/28.2.13676358}}"
 PROFDATA_BIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-profdata"
 
 if [[ ! -x "$PROFDATA_BIN" ]]; then

@@ -3,7 +3,7 @@
 
 [game]
 name = "Metal Gear Rising: Revengeance (PC x86)"
-pe_path = "/home/dfdx047/Downloads/Compressed/Metal gear rising revengeace/METAL GEAR RISING REVENGEANCE.exe"
+pe_path = "path/to/METAL GEAR RISING REVENGEANCE.exe"
 
 [analysis]
 scan_relocations = true
